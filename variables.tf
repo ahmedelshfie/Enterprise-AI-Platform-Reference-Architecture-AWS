@@ -108,3 +108,23 @@ variable "github_oauth_token" {
   default     = ""
   sensitive   = true
 }
+
+# variables.tf
+
+variable "jwt_secret_arn" {
+  description = "ARN of the JWT secret in AWS Secrets Manager"
+  type        = string
+  sensitive   = true # Marks output as hidden in logs
+}
+
+variable "db_password_secret_arn" {
+  description = "ARN of the database password secret in AWS Secrets Manager"
+  type        = string
+  sensitive   = true
+}
+
+variable "database_password" {
+  description = "Database password (use with caution; prefer secrets manager)"
+  type        = string
+  sensitive   = true
+}
