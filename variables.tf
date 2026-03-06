@@ -64,6 +64,7 @@ variable "enable_monitoring" {
   default     = true
 }
 
+# tflint-ignore: terraform_unused_declarations
 variable "enable_cicd" {
   description = "Enable CI/CD pipeline"
   type        = bool
