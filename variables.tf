@@ -113,6 +113,7 @@ variable "github_oauth_token" {
 variable "jwt_secret_arn" {
   description = "ARN of the JWT secret in AWS Secrets Manager"
   type        = string
+  default     = "" 
   sensitive   = true # Marks output as hidden in logs
   nullable    = true
 }
@@ -121,6 +122,7 @@ variable "jwt_secret_arn" {
 variable "db_password_secret_arn" {
   description = "ARN of the database password secret in AWS Secrets Manager"
   type        = string
+  default     = "" 
   sensitive   = true
   nullable    = true
 }
