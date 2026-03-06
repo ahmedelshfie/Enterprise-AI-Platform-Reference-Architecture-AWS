@@ -101,7 +101,6 @@ variable "github_branch" {
   default     = "main"
 }
 
-# ✅ ADDED: Missing github_oauth_token variable
 variable "github_oauth_token" {
   description = "GitHub OAuth token for CI/CD (set via TF_VAR_github_oauth_token env var)"
   type        = string
@@ -113,16 +112,17 @@ variable "github_oauth_token" {
 variable "jwt_secret_arn" {
   description = "ARN of the JWT secret in AWS Secrets Manager"
   type        = string
-  default     = "" 
-  sensitive   = true # Marks output as hidden in logs
+  default     = ""
+  sensitive   = true
   nullable    = true
+  # Marks output as hidden in logs
 }
 
 # tflint-ignore: terraform_unused_declarations
 variable "db_password_secret_arn" {
   description = "ARN of the database password secret in AWS Secrets Manager"
   type        = string
-  default     = "" 
+  default     = ""
   sensitive   = true
   nullable    = true
 }
