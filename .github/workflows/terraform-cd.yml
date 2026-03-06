@@ -1,0 +1,101 @@
+name: Terraform CD (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      action:
+        description: "plan | apply | destroy"
+        required: true
+        type: string
+      target_env:
+        description: "dev or prod"
+        required: true
+        type: string
+      workspace:
+        description: "terraform workspace name"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  TF_VERSION: "1.6.0"
+  AWS_REGION: "us-east-1"
+  AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+
+jobs:
+  terraform:
+    name: Terraform ${{ inputs.action }} (${{ inputs.target_env }})
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        if: ${{ env.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS credentials (static keys)
+        if: ${{ env.AWS_ROLE_ARN == '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init (backend)
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform init \
+            -input=false \
+            -backend-config="bucket=${{ secrets.TF_BACKEND_BUCKET }}" \
+            -backend-config="key=${{ secrets.TF_BACKEND_KEY }}" \
+            -backend-config="region=${{ env.AWS_REGION }}" \
+            -upgrade
+
+      - name: Select workspace
+        shell: bash
+        run: terraform workspace select "${{ inputs.workspace }}" || terraform workspace new "${{ inputs.workspace }}"
+
+      - name: Terraform Plan
+        if: ${{ inputs.action == 'plan' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform plan -no-color | tee tfplan-${{ inputs.target_env }}.txt
+
+      - name: Terraform Apply
+        if: ${{ inputs.action == 'apply' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform apply -auto-approve
+
+      - name: Terraform Destroy
+        if: ${{ inputs.action == 'destroy' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform destroy -auto-approve
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          echo "## Terraform CD Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- action: ${{ inputs.action }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- env: ${{ inputs.target_env }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- workspace: ${{ inputs.workspace }}" >> "$GITHUB_STEP_SUMMARY"
