@@ -368,6 +368,18 @@ resource "aws_s3_bucket_public_access_block" "pipeline" {
   restrict_public_buckets = true
 }
 
+resource "aws_s3_bucket_lifecycle_configuration" "pipeline" {
+  bucket = aws_s3_bucket.pipeline.id
+
+  rule {
+    id     = "abort-incomplete-multipart-upload"
+    status = "Enabled"
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}
 # CodeBuild CloudWatch Log Group
 resource "aws_cloudwatch_log_group" "codebuild" {
   name              = "/aws/codebuild/${var.project_name}-build"
