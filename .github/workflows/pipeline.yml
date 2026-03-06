@@ -215,6 +215,7 @@ jobs:
         run: |
           set -euo pipefail
           trivy fs \
+            --scanners vuln,secret 
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
             --db-repository "$TRIVY_DB_REPOSITORY" \
