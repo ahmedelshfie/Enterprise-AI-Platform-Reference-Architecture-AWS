@@ -2,16 +2,16 @@
 resource "aws_ecr_repository" "main" {
   name                 = var.ecr_repository_name
   image_tag_mutability = "MUTABLE"
-  
+
   image_scanning_configuration {
     scan_on_push = true
   }
-  
+
   encryption_configuration {
     encryption_type = "KMS"
     kms_key         = aws_kms_key.ecr.arn
   }
-  
+
   tags = merge(var.common_tags, {
     Name = var.ecr_repository_name
   })
@@ -22,7 +22,7 @@ resource "aws_kms_key" "ecr" {
   description             = "KMS key for ECR encryption"
   deletion_window_in_days = 30
   enable_key_rotation     = true
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-ecr-key"
   })
@@ -36,16 +36,16 @@ resource "aws_kms_alias" "ecr" {
 # ECR Lifecycle Policy
 resource "aws_ecr_lifecycle_policy" "main" {
   repository = aws_ecr_repository.main.name
-  
+
   policy = jsonencode({
     rules = [
       {
         rulePriority = 1
         description  = "Keep last 30 images"
         selection = {
-          tagStatus     = "any"
-          countType     = "imageCountMoreThan"
-          countNumber   = 30
+          tagStatus   = "any"
+          countType   = "imageCountMoreThan"
+          countNumber = 30
         }
         action = {
           type = "expire"
@@ -60,40 +60,40 @@ resource "aws_codebuild_project" "main" {
   name          = "${var.project_name}-build"
   description   = "CodeBuild project for ${var.project_name}"
   build_timeout = 60
-  
+
   service_role = aws_iam_role.codebuild.arn
-  
+
   artifacts {
     type = "CODEPIPELINE"
   }
-  
+
   environment {
     compute_type                = "BUILD_GENERAL1_MEDIUM"
     image                       = "aws/codebuild/standard:5.0"
     type                        = "LINUX_CONTAINER"
     image_pull_credentials_type = "CODEBUILD"
-    
+
     environment_variable {
       name  = "AWS_DEFAULT_REGION"
       value = data.aws_region.current.name
     }
-    
+
     environment_variable {
       name  = "AWS_ACCOUNT_ID"
       value = data.aws_caller_identity.current.account_id
     }
-    
+
     environment_variable {
       name  = "ECR_REPOSITORY"
       value = aws_ecr_repository.main.name
     }
-    
+
     environment_variable {
       name  = "IMAGE_TAG"
       value = "${var.environment}-${var.github_branch}"
     }
   }
-  
+
   source {
     type      = "CODEPIPELINE"
     buildspec = fileexists("${path.module}/buildspec.yml") ? file("${path.module}/buildspec.yml") : <<EOF
@@ -121,7 +121,7 @@ artifacts:
     - imagedefinitions.json
 EOF
   }
-  
+
   logs_config {
     cloudwatch_logs {
       group_name  = "/aws/codebuild/${var.project_name}-build"
@@ -129,7 +129,7 @@ EOF
       status      = "ENABLED"
     }
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-build"
   })
@@ -138,7 +138,7 @@ EOF
 # CodeBuild IAM Role
 resource "aws_iam_role" "codebuild" {
   name = "${var.project_name}-codebuild-role"
-  
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -151,7 +151,7 @@ resource "aws_iam_role" "codebuild" {
       }
     ]
   })
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-codebuild-role"
   })
@@ -160,7 +160,7 @@ resource "aws_iam_role" "codebuild" {
 resource "aws_iam_role_policy" "codebuild" {
   name = "${var.project_name}-codebuild-policy"
   role = aws_iam_role.codebuild.id
-  
+
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -192,7 +192,7 @@ resource "aws_iam_role_policy" "codebuild" {
         ]
       },
       {
-        Effect = "Allow"
+        Effect   = "Allow"
         Resource = "*"
         Action = [
           "ecr:GetAuthorizationToken"
@@ -216,7 +216,7 @@ resource "aws_iam_role_policy" "codebuild" {
 # CodePipeline S3 Bucket
 resource "aws_s3_bucket" "pipeline" {
   bucket = "${var.project_name}-${var.name_suffix}-pipeline"
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-pipeline"
   })
@@ -224,7 +224,7 @@ resource "aws_s3_bucket" "pipeline" {
 
 resource "aws_s3_bucket_versioning" "pipeline" {
   bucket = aws_s3_bucket.pipeline.id
-  
+
   versioning_configuration {
     status = "Enabled"
   }
@@ -232,7 +232,7 @@ resource "aws_s3_bucket_versioning" "pipeline" {
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "pipeline" {
   bucket = aws_s3_bucket.pipeline.id
-  
+
   rule {
     apply_server_side_encryption_by_default {
       sse_algorithm = "AES256"
@@ -242,7 +242,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "pipeline" {
 
 resource "aws_s3_bucket_public_access_block" "pipeline" {
   bucket = aws_s3_bucket.pipeline.id
-  
+
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
@@ -252,7 +252,7 @@ resource "aws_s3_bucket_public_access_block" "pipeline" {
 # CodePipeline IAM Role
 resource "aws_iam_role" "codepipeline" {
   name = "${var.project_name}-codepipeline-role"
-  
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -265,7 +265,7 @@ resource "aws_iam_role" "codepipeline" {
       }
     ]
   })
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-codepipeline-role"
   })
@@ -274,7 +274,7 @@ resource "aws_iam_role" "codepipeline" {
 resource "aws_iam_role_policy" "codepipeline" {
   name = "${var.project_name}-codepipeline-policy"
   role = aws_iam_role.codepipeline.id
-  
+
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -292,7 +292,7 @@ resource "aws_iam_role_policy" "codepipeline" {
         ]
       },
       {
-        Effect = "Allow"
+        Effect   = "Allow"
         Resource = "*"
         Action = [
           "codebuild:BatchGetBuilds",
@@ -310,7 +310,7 @@ resource "aws_iam_role_policy" "codepipeline" {
         ]
       },
       {
-        Effect = "Allow"
+        Effect   = "Allow"
         Resource = "*"
         Action = [
           "ecs:DescribeServices",
@@ -327,19 +327,19 @@ resource "aws_iam_role_policy" "codepipeline" {
 resource "aws_codepipeline" "main" {
   name     = "${var.project_name}-pipeline"
   role_arn = aws_iam_role.codepipeline.arn
-  
+
   artifact_store {
     location = aws_s3_bucket.pipeline.id
     type     = "S3"
   }
-  
+
   # Source Stage - GitHub (when token is provided)
   dynamic "stage" {
     for_each = var.github_oauth_token != "" && var.github_owner != "" ? [1] : []
-    
+
     content {
       name = "Source"
-      
+
       action {
         name             = "Source"
         category         = "Source"
@@ -347,7 +347,7 @@ resource "aws_codepipeline" "main" {
         provider         = "GitHub"
         version          = "1"
         output_artifacts = ["source"]
-        
+
         configuration = {
           Owner                = var.github_owner
           Repo                 = var.github_repo
@@ -358,14 +358,14 @@ resource "aws_codepipeline" "main" {
       }
     }
   }
-  
+
   # Source Stage - S3 (fallback when no GitHub token)
   dynamic "stage" {
     for_each = var.github_oauth_token == "" || var.github_owner == "" ? [1] : []
-    
+
     content {
       name = "Source"
-      
+
       action {
         name             = "Source"
         category         = "Source"
@@ -373,7 +373,7 @@ resource "aws_codepipeline" "main" {
         provider         = "S3"
         version          = "1"
         output_artifacts = ["source"]
-        
+
         configuration = {
           S3Bucket             = var.source_s3_bucket != "" ? var.source_s3_bucket : aws_s3_bucket.pipeline.id
           S3ObjectKey          = var.source_s3_key
@@ -382,11 +382,11 @@ resource "aws_codepipeline" "main" {
       }
     }
   }
-  
+
   # Build Stage
   stage {
     name = "Build"
-    
+
     action {
       name             = "Build"
       category         = "Build"
@@ -395,20 +395,20 @@ resource "aws_codepipeline" "main" {
       version          = "1"
       input_artifacts  = ["source"]
       output_artifacts = ["build"]
-      
+
       configuration = {
         ProjectName = aws_codebuild_project.main.name
       }
     }
   }
-  
+
   # Deploy Stage (only if ECS vars provided)
   dynamic "stage" {
     for_each = var.ecs_cluster_name != "" && var.ecs_service_name != "" ? [1] : []
-    
+
     content {
       name = "Deploy"
-      
+
       action {
         name            = "Deploy"
         category        = "Deploy"
@@ -416,7 +416,7 @@ resource "aws_codepipeline" "main" {
         provider        = "ECS"
         version         = "1"
         input_artifacts = ["build"]
-        
+
         configuration = {
           ClusterName = var.ecs_cluster_name
           ServiceName = var.ecs_service_name
@@ -425,7 +425,7 @@ resource "aws_codepipeline" "main" {
       }
     }
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-pipeline"
   })
@@ -435,7 +435,7 @@ resource "aws_codepipeline" "main" {
 resource "aws_cloudwatch_log_group" "codebuild" {
   name              = "/aws/codebuild/${var.project_name}-build"
   retention_in_days = 30
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-codebuild-logs"
   })

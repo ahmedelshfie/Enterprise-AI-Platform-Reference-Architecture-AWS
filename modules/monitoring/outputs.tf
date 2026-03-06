@@ -16,7 +16,7 @@ output "sns_topic_name" {
 output "xray_group_arn" {
   description = "X-Ray group ARN"
   # ✅ CORRECTED: Use "arn" not "group_arn"
-  value       = aws_xray_group.main.arn
+  value = aws_xray_group.main.arn
 }
 
 output "xray_group_name" {

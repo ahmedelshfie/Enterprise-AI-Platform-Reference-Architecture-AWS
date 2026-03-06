@@ -3,20 +3,20 @@ resource "aws_eks_cluster" "main" {
   name     = var.eks_cluster_name
   role_arn = aws_iam_role.eks_cluster.arn
   version  = "1.28"
-  
+
   vpc_config {
     subnet_ids              = var.private_subnet_ids
     endpoint_private_access = true
     endpoint_public_access  = false
     security_group_ids      = [aws_security_group.eks_cluster.id]
   }
-  
+
   enabled_cluster_log_types = ["api", "audit", "authenticator", "controllerManager", "scheduler"]
-  
+
   tags = merge(var.common_tags, {
     Name = var.eks_cluster_name
   })
-  
+
   depends_on = [
     aws_iam_role_policy_attachment.eks_cluster_policy,
     aws_cloudwatch_log_group.eks
@@ -28,29 +28,29 @@ resource "aws_eks_fargate_profile" "main" {
   cluster_name           = aws_eks_cluster.main.name
   fargate_profile_name   = "${var.eks_cluster_name}-fargate"
   pod_execution_role_arn = aws_iam_role.eks_fargate.arn
-  
+
   # ✅ CORRECTED: Singular "selector" block (not "selectors")
   selector {
     namespace = "default"
   }
-  
+
   selector {
     namespace = "kube-system"
   }
-  
+
   subnet_ids = var.private_subnet_ids
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.eks_cluster_name}-fargate"
   })
-  
+
   depends_on = [aws_eks_cluster.main]
 }
 
 # EKS IAM Role
 resource "aws_iam_role" "eks_cluster" {
   name = "${var.eks_cluster_name}-cluster-role"
-  
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -63,7 +63,7 @@ resource "aws_iam_role" "eks_cluster" {
       }
     ]
   })
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.eks_cluster_name}-cluster-role"
   })
@@ -77,7 +77,7 @@ resource "aws_iam_role_policy_attachment" "eks_cluster_policy" {
 # EKS Fargate IAM Role
 resource "aws_iam_role" "eks_fargate" {
   name = "${var.eks_cluster_name}-fargate-role"
-  
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -90,7 +90,7 @@ resource "aws_iam_role" "eks_fargate" {
       }
     ]
   })
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.eks_cluster_name}-fargate-role"
   })
@@ -105,7 +105,7 @@ resource "aws_iam_role_policy_attachment" "eks_fargate_policy" {
 resource "aws_cloudwatch_log_group" "eks" {
   name              = "/aws/eks/${var.eks_cluster_name}/cluster"
   retention_in_days = 30
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.eks_cluster_name}-logs"
   })
@@ -116,14 +116,14 @@ resource "aws_security_group" "eks_cluster" {
   name        = "${var.eks_cluster_name}-sg"
   description = "Security group for EKS cluster"
   vpc_id      = var.vpc_id
-  
+
   egress {
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.eks_cluster_name}-sg"
   })
@@ -132,12 +132,12 @@ resource "aws_security_group" "eks_cluster" {
 # ECS Cluster
 resource "aws_ecs_cluster" "main" {
   name = "${var.project_name}-ecs-cluster"
-  
+
   setting {
     name  = "containerInsights"
     value = "enabled"
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-ecs-cluster"
   })
@@ -146,7 +146,7 @@ resource "aws_ecs_cluster" "main" {
 # ECS Task Execution Role
 resource "aws_iam_role" "ecs_task_execution" {
   name = "${var.project_name}-ecs-task-execution-role"
-  
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -159,7 +159,7 @@ resource "aws_iam_role" "ecs_task_execution" {
       }
     ]
   })
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-ecs-task-execution-role"
   })
@@ -177,21 +177,21 @@ resource "aws_ecs_service" "main" {
   task_definition = aws_ecs_task_definition.main.arn
   desired_count   = 2
   launch_type     = "FARGATE"
-  
+
   network_configuration {
     subnets          = var.private_subnet_ids
     security_groups  = [aws_security_group.ecs_service.id]
     assign_public_ip = false
   }
-  
+
   load_balancer {
     target_group_arn = aws_lb_target_group.ecs.arn
     container_name   = "app"
     container_port   = 80
   }
-  
+
   depends_on = [aws_lb_listener.ecs]
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-ecs-service"
   })
@@ -206,7 +206,7 @@ resource "aws_ecs_task_definition" "main" {
   memory                   = 512
   execution_role_arn       = aws_iam_role.ecs_task_execution.arn
   task_role_arn            = aws_iam_role.ecs_task.arn
-  
+
   container_definitions = jsonencode([
     {
       name      = "app"
@@ -229,7 +229,7 @@ resource "aws_ecs_task_definition" "main" {
       }
     }
   ])
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-ecs-task"
   })
@@ -238,7 +238,7 @@ resource "aws_ecs_task_definition" "main" {
 # ECS Task Role
 resource "aws_iam_role" "ecs_task" {
   name = "${var.project_name}-ecs-task-role"
-  
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -251,7 +251,7 @@ resource "aws_iam_role" "ecs_task" {
       }
     ]
   })
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-ecs-task-role"
   })
@@ -261,7 +261,7 @@ resource "aws_iam_role" "ecs_task" {
 resource "aws_cloudwatch_log_group" "ecs" {
   name              = "/aws/ecs/${var.project_name}"
   retention_in_days = 30
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-ecs-logs"
   })
@@ -272,21 +272,21 @@ resource "aws_security_group" "ecs_service" {
   name        = "${var.project_name}-ecs-sg"
   description = "Security group for ECS service"
   vpc_id      = var.vpc_id
-  
+
   ingress {
     from_port       = 80
     to_port         = 80
     protocol        = "tcp"
     security_groups = [aws_security_group.alb.id]
   }
-  
+
   egress {
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-ecs-sg"
   })
@@ -299,9 +299,9 @@ resource "aws_lb" "ecs" {
   load_balancer_type = "application"
   security_groups    = [aws_security_group.alb.id]
   subnets            = var.public_subnet_ids
-  
+
   enable_deletion_protection = false
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-ecs-alb"
   })
@@ -312,7 +312,7 @@ resource "aws_lb_target_group" "ecs" {
   port     = 80
   protocol = "HTTP"
   vpc_id   = var.vpc_id
-  
+
   health_check {
     enabled             = true
     healthy_threshold   = 2
@@ -324,7 +324,7 @@ resource "aws_lb_target_group" "ecs" {
     timeout             = 5
     unhealthy_threshold = 2
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-ecs-tg"
   })
@@ -336,7 +336,7 @@ resource "aws_lb_listener" "ecs" {
   protocol          = "HTTPS"
   ssl_policy        = "ELBSecurityPolicy-TLS-1-2-2017-01"
   certificate_arn   = var.ssl_certificate_arn
-  
+
   default_action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.ecs.arn
@@ -348,28 +348,28 @@ resource "aws_security_group" "alb" {
   name        = "${var.project_name}-alb-sg"
   description = "Security group for ALB"
   vpc_id      = var.vpc_id
-  
+
   ingress {
     from_port   = 443
     to_port     = 443
     protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
   }
-  
+
   ingress {
     from_port   = 80
     to_port     = 80
     protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
   }
-  
+
   egress {
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-alb-sg"
   })
@@ -377,30 +377,30 @@ resource "aws_security_group" "alb" {
 
 # Lambda Function
 resource "aws_lambda_function" "api" {
-  filename         = "${path.module}/lambda/api.zip"
-  function_name    = "${var.project_name}-api-lambda"
-  role             = aws_iam_role.lambda.arn
-  handler          = "index.handler"
-  runtime          = "nodejs18.x"
-  timeout          = 30
-  memory_size      = 256
-  
+  filename      = "${path.module}/lambda/api.zip"
+  function_name = "${var.project_name}-api-lambda"
+  role          = aws_iam_role.lambda.arn
+  handler       = "index.handler"
+  runtime       = "nodejs18.x"
+  timeout       = 30
+  memory_size   = 256
+
   vpc_config {
     subnet_ids         = var.private_subnet_ids
     security_group_ids = [aws_security_group.lambda.id]
   }
-  
+
   environment {
     variables = {
       ENVIRONMENT = var.environment
       PROJECT     = var.project_name
     }
   }
-  
+
   tracing_config {
     mode = "Active"
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-api-lambda"
   })
@@ -409,7 +409,7 @@ resource "aws_lambda_function" "api" {
 # Lambda IAM Role
 resource "aws_iam_role" "lambda" {
   name = "${var.project_name}-lambda-role"
-  
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -422,7 +422,7 @@ resource "aws_iam_role" "lambda" {
       }
     ]
   })
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-lambda-role"
   })
@@ -448,14 +448,14 @@ resource "aws_security_group" "lambda" {
   name        = "${var.project_name}-lambda-sg"
   description = "Security group for Lambda"
   vpc_id      = var.vpc_id
-  
+
   egress {
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-lambda-sg"
   })
@@ -465,7 +465,7 @@ resource "aws_security_group" "lambda" {
 resource "aws_cloudwatch_log_group" "lambda" {
   name              = "/aws/lambda/${var.project_name}-api-lambda"
   retention_in_days = 30
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-lambda-logs"
   })

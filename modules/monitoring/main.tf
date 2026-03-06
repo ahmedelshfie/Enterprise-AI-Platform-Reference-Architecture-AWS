@@ -2,7 +2,7 @@
 resource "aws_cloudwatch_log_group" "application" {
   name              = "/aws/${var.project_name}/application"
   retention_in_days = 30
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-application-logs"
   })
@@ -11,7 +11,7 @@ resource "aws_cloudwatch_log_group" "application" {
 # CloudWatch Dashboard
 resource "aws_cloudwatch_dashboard" "main" {
   dashboard_name = "${var.project_name}-dashboard"
-  
+
   dashboard_body = jsonencode({
     widgets = [
       {
@@ -20,7 +20,7 @@ resource "aws_cloudwatch_dashboard" "main" {
         y      = 0
         width  = 12
         height = 6
-        
+
         properties = {
           title  = "API Gateway Requests"
           region = data.aws_region.current.name
@@ -37,7 +37,7 @@ resource "aws_cloudwatch_dashboard" "main" {
         y      = 0
         width  = 12
         height = 6
-        
+
         properties = {
           title  = "Lambda Invocations"
           region = data.aws_region.current.name
@@ -54,7 +54,7 @@ resource "aws_cloudwatch_dashboard" "main" {
         y      = 6
         width  = 12
         height = 6
-        
+
         properties = {
           title  = "RDS CPU Utilization"
           region = data.aws_region.current.name
@@ -71,7 +71,7 @@ resource "aws_cloudwatch_dashboard" "main" {
         y      = 6
         width  = 12
         height = 6
-        
+
         properties = {
           title  = "DynamoDB Read/Write Capacity"
           region = data.aws_region.current.name
@@ -99,11 +99,11 @@ resource "aws_cloudwatch_metric_alarm" "high_cpu" {
   threshold           = 80
   alarm_description   = "This alarm monitors RDS CPU utilization"
   alarm_actions       = [aws_sns_topic.alerts.arn]
-  
+
   dimensions = {
     DBInstanceIdentifier = "${var.project_name}-db"
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-high-cpu-alarm"
   })
@@ -120,11 +120,11 @@ resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
   threshold           = 5
   alarm_description   = "This alarm monitors Lambda errors"
   alarm_actions       = [aws_sns_topic.alerts.arn]
-  
+
   dimensions = {
     FunctionName = "${var.project_name}-api-lambda"
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-lambda-errors-alarm"
   })
@@ -141,11 +141,11 @@ resource "aws_cloudwatch_metric_alarm" "api_gateway_5xx" {
   threshold           = 10
   alarm_description   = "This alarm monitors API Gateway 5XX errors"
   alarm_actions       = [aws_sns_topic.alerts.arn]
-  
+
   dimensions = {
     ApiName = var.project_name
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-api-5xx-alarm"
   })
@@ -154,7 +154,7 @@ resource "aws_cloudwatch_metric_alarm" "api_gateway_5xx" {
 # SNS Topic for Alerts
 resource "aws_sns_topic" "alerts" {
   name = "${var.project_name}-alerts"
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-alerts"
   })
@@ -174,22 +174,22 @@ resource "aws_xray_sampling_rule" "main" {
   reservoir_size = 5
   fixed_rate     = 0.05
   # ✅ CORRECTED: Added required version attribute
-  version        = 1
-  
+  version = 1
+
   url_path     = "*"
   host         = "*"
   http_method  = "*"
   service_type = "*"
   service_name = "*"
   resource_arn = "*"
-  
+
   attributes = {}
 }
 
 # X-Ray Group
 resource "aws_xray_group" "main" {
   group_name = "${var.project_name}-group"
-  
+
   filter_expression = jsonencode({
     Service = {
       Name = var.project_name
@@ -202,7 +202,7 @@ resource "aws_cloudwatch_event_rule" "daily_cleanup" {
   name                = "${var.project_name}-daily-cleanup"
   description         = "Daily cleanup task"
   schedule_expression = "rate(1 day)"
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-daily-cleanup"
   })

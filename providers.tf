@@ -1,6 +1,6 @@
 terraform {
   required_version = ">= 1.0.0"
-  
+
   required_providers {
     aws = {
       source  = "hashicorp/aws"
@@ -28,7 +28,7 @@ terraform {
 # Primary Region Provider
 provider "aws" {
   region = var.primary_region
-  
+
   default_tags {
     tags = {
       Environment = var.environment
@@ -43,13 +43,13 @@ provider "aws" {
 provider "aws" {
   alias  = "dr_region"
   region = var.dr_region
-  
+
   default_tags {
     tags = {
-      Environment = var.environment
-      ManagedBy   = "Terraform"
-      Project     = var.project_name
-      Owner       = var.owner
+      Environment      = var.environment
+      ManagedBy        = "Terraform"
+      Project          = var.project_name
+      Owner            = var.owner
       DisasterRecovery = "true"
     }
   }

@@ -16,7 +16,7 @@ locals {
 # Networking Module
 module "networking" {
   source = "./modules/networking"
-  
+
   project_name          = var.project_name
   environment           = var.environment
   name_suffix           = local.name_suffix
@@ -31,7 +31,7 @@ module "networking" {
 # Compute Module
 module "compute" {
   source = "./modules/compute"
-  
+
   project_name        = var.project_name
   environment         = var.environment
   name_suffix         = local.name_suffix
@@ -41,14 +41,14 @@ module "compute" {
   eks_cluster_name    = local.name_suffix
   ssl_certificate_arn = var.ssl_certificate_arn
   common_tags         = local.common_tags
-  
+
   depends_on = [module.networking]
 }
 
 # Database Module - ✅ FIXED: ecs_security_group_id now exists
 module "database" {
   source = "./modules/database"
-  
+
   project_name              = var.project_name
   environment               = var.environment
   name_suffix               = local.name_suffix
@@ -58,14 +58,14 @@ module "database" {
   dr_region                 = var.dr_region
   enable_dr                 = var.enable_dr
   common_tags               = local.common_tags
-  
+
   depends_on = [module.networking]
 }
 
 # Security Module
 module "security" {
   source = "./modules/security"
-  
+
   project_name             = var.project_name
   environment              = var.environment
   name_suffix              = local.name_suffix
@@ -75,14 +75,14 @@ module "security" {
   api_lambda_arn           = module.compute.api_lambda_arn
   api_lambda_function_name = module.compute.lambda_function_name
   common_tags              = local.common_tags
-  
+
   depends_on = [module.compute]
 }
 
 # Monitoring Module
 module "monitoring" {
   source = "./modules/monitoring"
-  
+
   project_name      = var.project_name
   environment       = var.environment
   name_suffix       = local.name_suffix
@@ -93,7 +93,7 @@ module "monitoring" {
 # CI/CD Module - ✅ FIXED: github_oauth_token variable now exists
 module "cicd" {
   source = "./modules/cicd"
-  
+
   project_name        = var.project_name
   environment         = var.environment
   name_suffix         = local.name_suffix
@@ -105,7 +105,7 @@ module "cicd" {
   ecs_cluster_name    = module.compute.ecs_cluster_name
   ecs_service_name    = module.compute.ecs_service_name
   common_tags         = local.common_tags
-  
+
   depends_on = [module.compute]
 }
 
@@ -113,7 +113,7 @@ module "cicd" {
 module "dr_region" {
   source = "./modules/dr-region"
   count  = var.enable_dr ? 1 : 0
-  
+
   project_name           = var.project_name
   environment            = var.environment
   name_suffix            = local.name_suffix
@@ -127,10 +127,10 @@ module "dr_region" {
   primary_s3_bucket_arn  = module.database.s3_bucket_arn
   primary_s3_kms_key_arn = module.database.s3_kms_key_arn
   common_tags            = local.common_tags
-  
+
   providers = {
     aws = aws.dr_region
   }
-  
+
   depends_on = [module.database]
 }

@@ -3,7 +3,7 @@ resource "aws_vpc" "dr" {
   cidr_block           = var.dr_vpc_cidr
   enable_dns_hostnames = true
   enable_dns_support   = true
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-vpc"
     Type = "DR"
@@ -17,7 +17,7 @@ resource "aws_subnet" "dr_public" {
   cidr_block              = cidrsubnet(var.dr_vpc_cidr, 8, count.index)
   availability_zone       = var.dr_availability_zones[count.index]
   map_public_ip_on_launch = true
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-public-${count.index + 1}"
   })
@@ -29,7 +29,7 @@ resource "aws_subnet" "dr_private" {
   vpc_id            = aws_vpc.dr.id
   cidr_block        = cidrsubnet(var.dr_vpc_cidr, 8, count.index + 10)
   availability_zone = var.dr_availability_zones[count.index]
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-private-${count.index + 1}"
   })
@@ -38,7 +38,7 @@ resource "aws_subnet" "dr_private" {
 # DR Internet Gateway
 resource "aws_internet_gateway" "dr" {
   vpc_id = aws_vpc.dr.id
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-igw"
   })
@@ -47,12 +47,12 @@ resource "aws_internet_gateway" "dr" {
 # DR Route Tables
 resource "aws_route_table" "dr_public" {
   vpc_id = aws_vpc.dr.id
-  
+
   route {
     cidr_block = "0.0.0.0/0"
     gateway_id = aws_internet_gateway.dr.id
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-public-rt"
   })
@@ -66,13 +66,13 @@ resource "aws_route_table_association" "dr_public" {
 
 # DR RDS Read Replica
 resource "aws_db_instance" "dr" {
-  identifier        = "${var.project_name}-dr-db"
+  identifier          = "${var.project_name}-dr-db"
   replicate_source_db = var.primary_rds_identifier
-  
-  instance_class    = "db.t3.medium"
+
+  instance_class      = "db.t3.medium"
   publicly_accessible = false
   skip_final_snapshot = true
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-db"
   })
@@ -81,7 +81,7 @@ resource "aws_db_instance" "dr" {
 # DR S3 Bucket for Replication
 resource "aws_s3_bucket" "dr" {
   bucket = "${var.project_name}-dr-${var.name_suffix}-bucket"
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-s3"
   })
@@ -89,7 +89,7 @@ resource "aws_s3_bucket" "dr" {
 
 resource "aws_s3_bucket_versioning" "dr" {
   bucket = aws_s3_bucket.dr.id
-  
+
   versioning_configuration {
     status = "Enabled"
   }
@@ -97,7 +97,7 @@ resource "aws_s3_bucket_versioning" "dr" {
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "dr" {
   bucket = aws_s3_bucket.dr.id
-  
+
   rule {
     apply_server_side_encryption_by_default {
       kms_master_key_id = aws_kms_key.dr_s3.arn
@@ -108,7 +108,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "dr" {
 
 resource "aws_s3_bucket_public_access_block" "dr" {
   bucket = aws_s3_bucket.dr.id
-  
+
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
@@ -120,7 +120,7 @@ resource "aws_kms_key" "dr_s3" {
   description             = "KMS key for DR S3 encryption"
   deletion_window_in_days = 30
   enable_key_rotation     = true
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-s3-key"
   })
@@ -135,32 +135,32 @@ resource "aws_kms_alias" "dr_s3" {
 resource "aws_s3_bucket_replication_configuration" "dr" {
   bucket = aws_s3_bucket.dr.id
   role   = aws_iam_role.dr_s3_replication.arn
-  
+
   rule {
     id     = "dr-replication-inbound"
     status = "Enabled"
-    
+
     filter {
       prefix = ""
     }
-    
+
     destination {
       bucket        = aws_s3_bucket.dr.arn
       storage_class = "STANDARD"
-      
+
       encryption_configuration {
         replica_kms_key_id = aws_kms_key.dr_s3.arn
       }
     }
   }
-  
+
   depends_on = [aws_s3_bucket_versioning.dr]
 }
 
 # DR S3 Replication IAM Role
 resource "aws_iam_role" "dr_s3_replication" {
   name = "${var.project_name}-dr-s3-replication-role"
-  
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -173,7 +173,7 @@ resource "aws_iam_role" "dr_s3_replication" {
       }
     ]
   })
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-s3-replication-role"
   })
@@ -182,7 +182,7 @@ resource "aws_iam_role" "dr_s3_replication" {
 resource "aws_iam_role_policy" "dr_s3_replication" {
   name = "${var.project_name}-dr-s3-replication-policy"
   role = aws_iam_role.dr_s3_replication.id
-  
+
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -210,12 +210,12 @@ resource "aws_iam_role_policy" "dr_s3_replication" {
 # DR ECS Cluster
 resource "aws_ecs_cluster" "dr" {
   name = "${var.project_name}-dr-ecs-cluster"
-  
+
   setting {
     name  = "containerInsights"
     value = "enabled"
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-ecs-cluster"
   })
@@ -224,7 +224,7 @@ resource "aws_ecs_cluster" "dr" {
 # DR ECS Task Execution Role
 resource "aws_iam_role" "dr_ecs_task_execution" {
   name = "${var.project_name}-dr-ecs-task-execution-role"
-  
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -237,7 +237,7 @@ resource "aws_iam_role" "dr_ecs_task_execution" {
       }
     ]
   })
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-ecs-task-execution-role"
   })
@@ -250,19 +250,19 @@ resource "aws_iam_role_policy_attachment" "dr_ecs_task_execution" {
 
 # DR Lambda Function
 resource "aws_lambda_function" "dr_api" {
-  filename         = "${path.module}/lambda/api.zip"
-  function_name    = "${var.project_name}-dr-api-lambda"
-  role             = aws_iam_role.dr_lambda.arn
-  handler          = "index.handler"
-  runtime          = "nodejs18.x"
-  timeout          = 30
-  memory_size      = 256
-  
+  filename      = "${path.module}/lambda/api.zip"
+  function_name = "${var.project_name}-dr-api-lambda"
+  role          = aws_iam_role.dr_lambda.arn
+  handler       = "index.handler"
+  runtime       = "nodejs18.x"
+  timeout       = 30
+  memory_size   = 256
+
   vpc_config {
     subnet_ids         = aws_subnet.dr_private[*].id
     security_group_ids = [aws_security_group.dr_lambda.id]
   }
-  
+
   environment {
     variables = {
       ENVIRONMENT = "${var.environment}-dr"
@@ -270,11 +270,11 @@ resource "aws_lambda_function" "dr_api" {
       IS_DR       = "true"
     }
   }
-  
+
   tracing_config {
     mode = "Active"
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-api-lambda"
   })
@@ -283,7 +283,7 @@ resource "aws_lambda_function" "dr_api" {
 # DR Lambda IAM Role
 resource "aws_iam_role" "dr_lambda" {
   name = "${var.project_name}-dr-lambda-role"
-  
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -296,7 +296,7 @@ resource "aws_iam_role" "dr_lambda" {
       }
     ]
   })
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-lambda-role"
   })
@@ -317,14 +317,14 @@ resource "aws_security_group" "dr_lambda" {
   name        = "${var.project_name}-dr-lambda-sg"
   description = "Security group for DR Lambda"
   vpc_id      = aws_vpc.dr.id
-  
+
   egress {
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-lambda-sg"
   })
@@ -334,7 +334,7 @@ resource "aws_security_group" "dr_lambda" {
 resource "aws_cloudwatch_log_group" "dr_lambda" {
   name              = "/aws/lambda/${var.project_name}-dr-api-lambda"
   retention_in_days = 30
-  
+
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-dr-lambda-logs"
   })
