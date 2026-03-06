@@ -48,3 +48,19 @@ output "alb_arn" {
   description = "ALB ARN"
   value       = aws_lb.ecs.arn
 }
+
+# ✅ ADDED: Missing ECS security group ID output
+output "ecs_security_group_id" {
+  description = "ECS service security group ID"
+  value       = aws_security_group.ecs_service.id
+}
+
+output "ecs_service_name" {
+  description = "ECS service name"
+  value       = aws_ecs_service.main.name
+}
+
+output "eks_fargate_profile_name" {
+  description = "EKS Fargate profile name"
+  value       = aws_eks_fargate_profile.main.fargate_profile_name
+}

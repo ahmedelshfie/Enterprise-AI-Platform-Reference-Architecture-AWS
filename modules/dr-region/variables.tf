@@ -48,6 +48,17 @@ variable "primary_s3_bucket" {
   type        = string
 }
 
+# ✅ ADDED: Missing variables for S3 replication
+variable "primary_s3_bucket_arn" {
+  description = "Primary S3 bucket ARN"
+  type        = string
+}
+
+variable "primary_s3_kms_key_arn" {
+  description = "Primary S3 KMS key ARN"
+  type        = string
+}
+
 variable "common_tags" {
   description = "Common tags for all resources"
   type        = map(string)

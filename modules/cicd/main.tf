@@ -55,10 +55,10 @@ resource "aws_ecr_lifecycle_policy" "main" {
   })
 }
 
-# CodeBuild Project
+# CodeBuild Project - ✅ FIXED: Removed invalid "enabled" argument
 resource "aws_codebuild_project" "main" {
-  name         = "${var.project_name}-build"
-  description  = "CodeBuild project for ${var.project_name}"
+  name          = "${var.project_name}-build"
+  description   = "CodeBuild project for ${var.project_name}"
   build_timeout = 60
   
   service_role = aws_iam_role.codebuild.arn
@@ -91,14 +91,38 @@ resource "aws_codebuild_project" "main" {
   
   source {
     type      = "CODEPIPELINE"
-    buildspec = file("${path.module}/buildspec.yml")
+    buildspec = fileexists("${path.module}/buildspec.yml") ? file("${path.module}/buildspec.yml") : <<EOF
+version: 0.2
+phases:
+  pre_build:
+    commands:
+      - echo Logging in to Amazon ECR...
+      - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com
+  build:
+    commands:
+      - echo Build started on `date`
+      - echo Building the Docker image...
+      - docker build -t $ECR_REPOSITORY:$IMAGE_TAG .
+      - docker tag $ECR_REPOSITORY:$IMAGE_TAG $AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com/$ECR_REPOSITORY:$IMAGE_TAG
+  post_build:
+    commands:
+      - echo Build completed on `date`
+      - echo Pushing the Docker image...
+      - docker push $AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com/$ECR_REPOSITORY:$IMAGE_TAG
+      - echo Writing image definitions file...
+      - printf '[{"name":"app","imageUri":"%s"}]' $AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com/$ECR_REPOSITORY:$IMAGE_TAG > imagedefinitions.json
+artifacts:
+  files:
+    - imagedefinitions.json
+EOF
   }
   
+  # ✅ CORRECTED: Removed "enabled" argument, proper logs_config structure
   logs_config {
     cloudwatch_logs {
-      enabled = true
       group_name  = "/aws/codebuild/${var.project_name}-build"
       stream_name = "build-log"
+      status      = "ENABLED"
     }
   }
   
@@ -195,27 +219,52 @@ resource "aws_codepipeline" "main" {
     type     = "S3"
   }
   
+  # Source Stage - Conditional GitHub or S3
   stage {
     name = "Source"
     
-    action {
-      name             = "Source"
-      category         = "Source"
-      owner            = "ThirdParty"
-      provider         = "GitHub"
-      version          = "1"
-      output_artifacts = ["source"]
+    dynamic "action" {
+      for_each = var.github_oauth_token != "" ? [1] : []
       
-      configuration = {
-        Owner                = var.github_owner
-        Repo                 = var.github_repo
-        Branch               = var.github_branch
-        OAuthToken           = var.github_oauth_token
-        PollForSourceChanges = true
+      content {
+        name             = "Source"
+        category         = "Source"
+        owner            = "ThirdParty"
+        provider         = "GitHub"
+        version          = "1"
+        output_artifacts = ["source"]
+        
+        configuration = {
+          Owner                = var.github_owner
+          Repo                 = var.github_repo
+          Branch               = var.github_branch
+          OAuthToken           = var.github_oauth_token
+          PollForSourceChanges = true
+        }
+      }
+    }
+    
+    dynamic "action" {
+      for_each = var.github_oauth_token == "" ? [1] : []
+      
+      content {
+        name             = "Source"
+        category         = "Source"
+        owner            = "AWS"
+        provider         = "S3"
+        version          = "1"
+        output_artifacts = ["source"]
+        
+        configuration = {
+          S3Bucket             = var.source_s3_bucket != "" ? var.source_s3_bucket : aws_s3_bucket.pipeline.id
+          S3ObjectKey          = var.source_s3_key
+          PollForSourceChanges = true
+        }
       }
     }
   }
   
+  # Build Stage
   stage {
     name = "Build"
     
@@ -234,21 +283,26 @@ resource "aws_codepipeline" "main" {
     }
   }
   
-  stage {
-    name = "Deploy"
+  # Deploy Stage (only if ECS vars provided)
+  dynamic "stage" {
+    for_each = var.ecs_cluster_name != "" && var.ecs_service_name != "" ? [1] : []
     
-    action {
-      name            = "Deploy"
-      category        = "Deploy"
-      owner           = "AWS"
-      provider        = "ECS"
-      version         = "1"
-      input_artifacts = ["build"]
+    content {
+      name = "Deploy"
       
-      configuration = {
-        ClusterName = var.ecs_cluster_name
-        ServiceName = var.ecs_service_name
-        FileName    = "imagedefinitions.json"
+      action {
+        name            = "Deploy"
+        category        = "Deploy"
+        owner           = "AWS"
+        provider        = "ECS"
+        version         = "1"
+        input_artifacts = ["build"]
+        
+        configuration = {
+          ClusterName = var.ecs_cluster_name
+          ServiceName = var.ecs_service_name
+          FileName    = "imagedefinitions.json"
+        }
       }
     }
   }
@@ -310,22 +364,22 @@ resource "aws_iam_role_policy" "codepipeline" {
       },
       {
         Effect = "Allow"
-        Resource = "*"
-        Action = [
-          "ecs:DescribeServices",
-          "ecs:UpdateService",
-          "ecs:DescribeTaskDefinition",
-          "ecs:RegisterTaskDefinition"
-        ]
-      },
-      {
-        Effect = "Allow"
         Resource = [
           aws_ecr_repository.main.arn
         ]
         Action = [
           "ecr:DescribeImages",
           "ecr:DescribeRepositories"
+        ]
+      },
+      {
+        Effect = "Allow"
+        Resource = "*"
+        Action = [
+          "ecs:DescribeServices",
+          "ecs:UpdateService",
+          "ecs:DescribeTaskDefinition",
+          "ecs:RegisterTaskDefinition"
         ]
       }
     ]

@@ -167,16 +167,18 @@ resource "aws_sns_topic_subscription" "email" {
   endpoint  = var.alert_email
 }
 
-# X-Ray Sampling Rule
+# X-Ray Sampling Rule - ✅ FIXED: Added required "version" attribute
 resource "aws_xray_sampling_rule" "main" {
-  rule_name = "${var.project_name}-sampling"
-  priority  = 1000
+  rule_name      = "${var.project_name}-sampling"
+  priority       = 1000
   reservoir_size = 5
-  fixed_rate   = 0.05
+  fixed_rate     = 0.05
+  # ✅ CORRECTED: Added required version attribute
+  version        = 1
   
-  url_path = "*"
-  host     = "*"
-  http_method = "*"
+  url_path     = "*"
+  host         = "*"
+  http_method  = "*"
   service_type = "*"
   service_name = "*"
   resource_arn = "*"

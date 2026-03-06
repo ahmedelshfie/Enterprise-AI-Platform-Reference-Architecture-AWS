@@ -99,3 +99,11 @@ variable "github_branch" {
   type        = string
   default     = "main"
 }
+
+# ✅ ADDED: Missing github_oauth_token variable
+variable "github_oauth_token" {
+  description = "GitHub OAuth token for CI/CD (set via TF_VAR_github_oauth_token env var)"
+  type        = string
+  default     = ""
+  sensitive   = true
+}

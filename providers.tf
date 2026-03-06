@@ -39,7 +39,7 @@ provider "aws" {
   }
 }
 
-# DR Region Provider
+# DR Region Provider - ✅ Must have alias
 provider "aws" {
   alias  = "dr_region"
   region = var.dr_region

@@ -26,15 +26,15 @@ resource "aws_db_instance" "main" {
   vpc_security_group_ids = [aws_security_group.rds.id]
   db_subnet_group_name   = aws_db_subnet_group.main.name
   
-  multi_az               = true
-  publicly_accessible    = false
-  deletion_protection    = true
-  skip_final_snapshot    = false
+  multi_az                = true
+  publicly_accessible     = false
+  deletion_protection     = true
+  skip_final_snapshot     = false
   final_snapshot_identifier = "${var.project_name}-final-snapshot"
   
   backup_retention_period = 30
-  backup_window          = "03:00-04:00"
-  maintenance_window     = "Mon:04:00-Mon:05:00"
+  backup_window           = "03:00-04:00"
+  maintenance_window      = "Mon:04:00-Mon:05:00"
   
   enabled_cloudwatch_logs_exports = ["postgresql"]
   performance_insights_enabled    = true
@@ -281,13 +281,18 @@ resource "aws_s3_bucket_public_access_block" "main" {
   restrict_public_buckets = true
 }
 
-# S3 Bucket Lifecycle
+# S3 Bucket Lifecycle - ✅ FIXED: Added required filter block
 resource "aws_s3_bucket_lifecycle_configuration" "main" {
   bucket = aws_s3_bucket.main.id
   
   rule {
     id     = "archive-old-objects"
     status = "Enabled"
+    
+    # ✅ CORRECTED: Added required filter block
+    filter {
+      prefix = ""
+    }
     
     transition {
       days          = 90
@@ -325,11 +330,15 @@ resource "aws_kms_alias" "s3" {
 resource "aws_s3_bucket_replication_configuration" "main" {
   count  = var.enable_dr ? 1 : 0
   bucket = aws_s3_bucket.main.id
-  role   = aws_iam_role.s3_replication.arn
+  role   = var.enable_dr ? aws_iam_role.s3_replication[0].arn : ""
   
   rule {
     id     = "dr-replication"
     status = "Enabled"
+    
+    filter {
+      prefix = ""
+    }
     
     destination {
       bucket        = var.dr_s3_bucket_arn

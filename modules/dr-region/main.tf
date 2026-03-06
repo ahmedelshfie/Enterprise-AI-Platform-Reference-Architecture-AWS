@@ -78,9 +78,6 @@ resource "aws_db_instance" "dr" {
   })
 }
 
-# DR DynamoDB Global Table (already created in primary)
-# This is managed from the primary region
-
 # DR S3 Bucket for Replication
 resource "aws_s3_bucket" "dr" {
   bucket = "${var.project_name}-dr-${var.name_suffix}-bucket"
@@ -132,6 +129,82 @@ resource "aws_kms_key" "dr_s3" {
 resource "aws_kms_alias" "dr_s3" {
   name          = "alias/${var.project_name}-dr-s3"
   target_key_id = aws_kms_key.dr_s3.key_id
+}
+
+# DR S3 Replication Configuration (receives from primary)
+resource "aws_s3_bucket_replication_configuration" "dr" {
+  bucket = aws_s3_bucket.dr.id
+  role   = aws_iam_role.dr_s3_replication.arn
+  
+  rule {
+    id     = "dr-replication-inbound"
+    status = "Enabled"
+    
+    filter {
+      prefix = ""
+    }
+    
+    destination {
+      bucket        = aws_s3_bucket.dr.arn
+      storage_class = "STANDARD"
+      
+      encryption_configuration {
+        replica_kms_key_id = aws_kms_key.dr_s3.arn
+      }
+    }
+  }
+  
+  depends_on = [aws_s3_bucket_versioning.dr]
+}
+
+# DR S3 Replication IAM Role
+resource "aws_iam_role" "dr_s3_replication" {
+  name = "${var.project_name}-dr-s3-replication-role"
+  
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Action = "sts:AssumeRole"
+        Effect = "Allow"
+        Principal = {
+          Service = "s3.amazonaws.com"
+        }
+      }
+    ]
+  })
+  
+  tags = merge(var.common_tags, {
+    Name = "${var.project_name}-dr-s3-replication-role"
+  })
+}
+
+resource "aws_iam_role_policy" "dr_s3_replication" {
+  name = "${var.project_name}-dr-s3-replication-policy"
+  role = aws_iam_role.dr_s3_replication.id
+  
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Action = [
+          "s3:GetReplicationConfiguration",
+          "s3:ListBucket"
+        ]
+        Effect   = "Allow"
+        Resource = aws_s3_bucket.dr.arn
+      },
+      {
+        Action = [
+          "s3:ReplicateObject",
+          "s3:ReplicateDelete",
+          "s3:ReplicateTags"
+        ]
+        Effect   = "Allow"
+        Resource = "${aws_s3_bucket.dr.arn}/*"
+      }
+    ]
+  })
 }
 
 # DR ECS Cluster
