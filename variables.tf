@@ -109,20 +109,21 @@ variable "github_oauth_token" {
   sensitive   = true
 }
 
-# variables.tf
-
+# tflint-ignore: terraform_unused_declarations
 variable "jwt_secret_arn" {
   description = "ARN of the JWT secret in AWS Secrets Manager"
   type        = string
   sensitive   = true # Marks output as hidden in logs
 }
 
+# tflint-ignore: terraform_unused_declarations
 variable "db_password_secret_arn" {
   description = "ARN of the database password secret in AWS Secrets Manager"
   type        = string
   sensitive   = true
 }
 
+# tflint-ignore: terraform_unused_declarations
 variable "database_password" {
   description = "Database password (use with caution; prefer secrets manager)"
   type        = string
