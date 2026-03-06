@@ -31,7 +31,6 @@ variable "github_branch" {
   default     = "main"
 }
 
-# ✅ Made optional with empty default
 variable "github_oauth_token" {
   description = "GitHub OAuth token (set via TF_VAR_github_oauth_token env var)"
   type        = string
@@ -56,7 +55,6 @@ variable "ecs_service_name" {
   default     = ""
 }
 
-# ✅ Added for S3 source fallback
 variable "source_s3_bucket" {
   description = "S3 bucket for source code (used if GitHub token not provided)"
   type        = string

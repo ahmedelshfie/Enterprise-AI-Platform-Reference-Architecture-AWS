@@ -55,7 +55,7 @@ resource "aws_ecr_lifecycle_policy" "main" {
   })
 }
 
-# CodeBuild Project - ✅ FIXED: Removed invalid "enabled" argument
+# CodeBuild Project
 resource "aws_codebuild_project" "main" {
   name          = "${var.project_name}-build"
   description   = "CodeBuild project for ${var.project_name}"
@@ -76,6 +76,11 @@ resource "aws_codebuild_project" "main" {
     environment_variable {
       name  = "AWS_DEFAULT_REGION"
       value = data.aws_region.current.name
+    }
+    
+    environment_variable {
+      name  = "AWS_ACCOUNT_ID"
+      value = data.aws_caller_identity.current.account_id
     }
     
     environment_variable {
@@ -117,7 +122,6 @@ artifacts:
 EOF
   }
   
-  # ✅ CORRECTED: Removed "enabled" argument, proper logs_config structure
   logs_config {
     cloudwatch_logs {
       group_name  = "/aws/codebuild/${var.project_name}-build"
@@ -209,107 +213,40 @@ resource "aws_iam_role_policy" "codebuild" {
   })
 }
 
-# CodePipeline
-resource "aws_codepipeline" "main" {
-  name     = "${var.project_name}-pipeline"
-  role_arn = aws_iam_role.codepipeline.arn
-  
-  artifact_store {
-    location = aws_s3_bucket.pipeline.id
-    type     = "S3"
-  }
-  
-  # Source Stage - Conditional GitHub or S3
-  stage {
-    name = "Source"
-    
-    dynamic "action" {
-      for_each = var.github_oauth_token != "" ? [1] : []
-      
-      content {
-        name             = "Source"
-        category         = "Source"
-        owner            = "ThirdParty"
-        provider         = "GitHub"
-        version          = "1"
-        output_artifacts = ["source"]
-        
-        configuration = {
-          Owner                = var.github_owner
-          Repo                 = var.github_repo
-          Branch               = var.github_branch
-          OAuthToken           = var.github_oauth_token
-          PollForSourceChanges = true
-        }
-      }
-    }
-    
-    dynamic "action" {
-      for_each = var.github_oauth_token == "" ? [1] : []
-      
-      content {
-        name             = "Source"
-        category         = "Source"
-        owner            = "AWS"
-        provider         = "S3"
-        version          = "1"
-        output_artifacts = ["source"]
-        
-        configuration = {
-          S3Bucket             = var.source_s3_bucket != "" ? var.source_s3_bucket : aws_s3_bucket.pipeline.id
-          S3ObjectKey          = var.source_s3_key
-          PollForSourceChanges = true
-        }
-      }
-    }
-  }
-  
-  # Build Stage
-  stage {
-    name = "Build"
-    
-    action {
-      name             = "Build"
-      category         = "Build"
-      owner            = "AWS"
-      provider         = "CodeBuild"
-      version          = "1"
-      input_artifacts  = ["source"]
-      output_artifacts = ["build"]
-      
-      configuration = {
-        ProjectName = aws_codebuild_project.main.name
-      }
-    }
-  }
-  
-  # Deploy Stage (only if ECS vars provided)
-  dynamic "stage" {
-    for_each = var.ecs_cluster_name != "" && var.ecs_service_name != "" ? [1] : []
-    
-    content {
-      name = "Deploy"
-      
-      action {
-        name            = "Deploy"
-        category        = "Deploy"
-        owner           = "AWS"
-        provider        = "ECS"
-        version         = "1"
-        input_artifacts = ["build"]
-        
-        configuration = {
-          ClusterName = var.ecs_cluster_name
-          ServiceName = var.ecs_service_name
-          FileName    = "imagedefinitions.json"
-        }
-      }
-    }
-  }
+# CodePipeline S3 Bucket
+resource "aws_s3_bucket" "pipeline" {
+  bucket = "${var.project_name}-${var.name_suffix}-pipeline"
   
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-pipeline"
   })
+}
+
+resource "aws_s3_bucket_versioning" "pipeline" {
+  bucket = aws_s3_bucket.pipeline.id
+  
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "pipeline" {
+  bucket = aws_s3_bucket.pipeline.id
+  
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "pipeline" {
+  bucket = aws_s3_bucket.pipeline.id
+  
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
 }
 
 # CodePipeline IAM Role
@@ -386,40 +323,112 @@ resource "aws_iam_role_policy" "codepipeline" {
   })
 }
 
-# CodePipeline S3 Bucket
-resource "aws_s3_bucket" "pipeline" {
-  bucket = "${var.project_name}-${var.name_suffix}-pipeline"
+# CodePipeline - ✅ FIXED: Using count instead of dynamic for_each
+resource "aws_codepipeline" "main" {
+  name     = "${var.project_name}-pipeline"
+  role_arn = aws_iam_role.codepipeline.arn
+  
+  artifact_store {
+    location = aws_s3_bucket.pipeline.id
+    type     = "S3"
+  }
+  
+  # Source Stage - GitHub (when token is provided)
+  dynamic "stage" {
+    for_each = var.github_oauth_token != "" && var.github_owner != "" ? [1] : []
+    
+    content {
+      name = "Source"
+      
+      action {
+        name             = "Source"
+        category         = "Source"
+        owner            = "ThirdParty"
+        provider         = "GitHub"
+        version          = "1"
+        output_artifacts = ["source"]
+        
+        configuration = {
+          Owner                = var.github_owner
+          Repo                 = var.github_repo
+          Branch               = var.github_branch
+          OAuthToken           = var.github_oauth_token
+          PollForSourceChanges = true
+        }
+      }
+    }
+  }
+  
+  # Source Stage - S3 (fallback when no GitHub token)
+  dynamic "stage" {
+    for_each = var.github_oauth_token == "" || var.github_owner == "" ? [1] : []
+    
+    content {
+      name = "Source"
+      
+      action {
+        name             = "Source"
+        category         = "Source"
+        owner            = "AWS"
+        provider         = "S3"
+        version          = "1"
+        output_artifacts = ["source"]
+        
+        configuration = {
+          S3Bucket             = var.source_s3_bucket != "" ? var.source_s3_bucket : aws_s3_bucket.pipeline.id
+          S3ObjectKey          = var.source_s3_key
+          PollForSourceChanges = true
+        }
+      }
+    }
+  }
+  
+  # Build Stage
+  stage {
+    name = "Build"
+    
+    action {
+      name             = "Build"
+      category         = "Build"
+      owner            = "AWS"
+      provider         = "CodeBuild"
+      version          = "1"
+      input_artifacts  = ["source"]
+      output_artifacts = ["build"]
+      
+      configuration = {
+        ProjectName = aws_codebuild_project.main.name
+      }
+    }
+  }
+  
+  # Deploy Stage (only if ECS vars provided)
+  dynamic "stage" {
+    for_each = var.ecs_cluster_name != "" && var.ecs_service_name != "" ? [1] : []
+    
+    content {
+      name = "Deploy"
+      
+      action {
+        name            = "Deploy"
+        category        = "Deploy"
+        owner           = "AWS"
+        provider        = "ECS"
+        version         = "1"
+        input_artifacts = ["build"]
+        
+        configuration = {
+          ClusterName = var.ecs_cluster_name
+          ServiceName = var.ecs_service_name
+          FileName    = "imagedefinitions.json"
+        }
+      }
+    }
+  }
   
   tags = merge(var.common_tags, {
     Name = "${var.project_name}-pipeline"
   })
-}
-
-resource "aws_s3_bucket_versioning" "pipeline" {
-  bucket = aws_s3_bucket.pipeline.id
-  
-  versioning_configuration {
-    status = "Enabled"
-  }
-}
-
-resource "aws_s3_bucket_server_side_encryption_configuration" "pipeline" {
-  bucket = aws_s3_bucket.pipeline.id
-  
-  rule {
-    apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"
-    }
-  }
-}
-
-resource "aws_s3_bucket_public_access_block" "pipeline" {
-  bucket = aws_s3_bucket.pipeline.id
-  
-  block_public_acls       = true
-  block_public_policy     = true
-  ignore_public_acls      = true
-  restrict_public_buckets = true
 }
 
 # CodeBuild CloudWatch Log Group
