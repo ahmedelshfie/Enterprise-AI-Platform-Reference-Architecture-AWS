@@ -101,8 +101,12 @@ resource "aws_cloudfront_distribution" "main" {
   default_root_object = "index.html"
   price_class         = "PriceClass_100"
   
+  # ✅ FIXED: Proper string interpolation for API Gateway domain
   origin {
-    domain_name = aws_api_gateway_rest_api.main.id.execute_api.${data.aws_region.current.name}.amazonaws.com
+    domain_name = format("%s.execute-api.%s.amazonaws.com", 
+      aws_api_gateway_rest_api.main.id, 
+      data.aws_region.current.name
+    )
     origin_id   = "api-gateway"
     origin_path = "/${aws_api_gateway_stage.main.stage_name}"
     
@@ -139,10 +143,13 @@ resource "aws_cloudfront_distribution" "main" {
     max_ttl                = 86400
     compress               = true
     
-    lambda_function_association {
-      event_type   = "viewer-request"
-      lambda_arn   = var.cloudfront_lambda_arn
-      include_body = false
+    dynamic "lambda_function_association" {
+      for_each = var.cloudfront_lambda_arn != "" ? [1] : []
+      content {
+        event_type   = "viewer-request"
+        lambda_arn   = var.cloudfront_lambda_arn
+        include_body = false
+      }
     }
   }
   
@@ -327,7 +334,7 @@ resource "aws_config_configuration_recorder" "main" {
 
 resource "aws_config_delivery_channel" "main" {
   name           = "${var.project_name}-config-delivery"
-  s3_bucket_name = aws_s3_bucket.config.arn
+  s3_bucket_name = aws_s3_bucket.config.bucket
   
   depends_on = [aws_config_configuration_recorder.main]
 }
@@ -405,7 +412,7 @@ resource "aws_s3_bucket_public_access_block" "config" {
 # CloudTrail
 resource "aws_cloudtrail" "main" {
   name                          = "${var.project_name}-cloudtrail"
-  s3_bucket_name                = aws_s3_bucket.cloudtrail.id
+  s3_bucket_name                = aws_s3_bucket.cloudtrail.bucket
   include_global_service_events = true
   is_multi_region_trail         = true
   enable_log_file_validation    = true
