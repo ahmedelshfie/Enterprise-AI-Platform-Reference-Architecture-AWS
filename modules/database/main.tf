@@ -10,29 +10,29 @@ resource "aws_db_subnet_group" "main" {
 
 # RDS Instance
 resource "aws_db_instance" "main" {
-  identifier                      = "${var.project_name}-db"
-  engine                          = "postgres"
-  engine_version                  = "15.4"
-  instance_class                  = "db.t3.medium"
-  allocated_storage               = 100
-  storage_type                    = "gp3"
-  storage_encrypted               = true
-  kms_key_id                      = aws_kms_key.rds.arn
-  db_name                         = "appdb"
-  username                        = "admin"
-  password                        = random_password.db_password.result
-  vpc_security_group_ids          = [aws_security_group.rds.id]
-  db_subnet_group_name            = aws_db_subnet_group.main.name
-  multi_az                        = true
-  publicly_accessible             = false
-  deletion_protection             = true
-  skip_final_snapshot             = false
-  final_snapshot_identifier       = "${var.project_name}-final-snapshot"
-  backup_retention_period         = 30
-  backup_window                   = "03:00-04:00"
-  maintenance_window              = "Mon:04:00-Mon:05:00"
-  enabled_cloudwatch_logs_exports = ["postgresql"]
-  performance_insights_enabled    = true
+  identifier                            = "${var.project_name}-db"
+  engine                                = "postgres"
+  engine_version                        = "15.4"
+  instance_class                        = "db.t3.medium"
+  allocated_storage                     = 100
+  storage_type                          = "gp3"
+  storage_encrypted                     = true
+  kms_key_id                            = aws_kms_key.rds.arn
+  db_name                               = "appdb"
+  username                              = "admin"
+  password                              = random_password.db_password.result
+  vpc_security_group_ids                = [aws_security_group.rds.id]
+  db_subnet_group_name                  = aws_db_subnet_group.main.name
+  multi_az                              = true
+  publicly_accessible                   = false
+  deletion_protection                   = true
+  skip_final_snapshot                   = false
+  final_snapshot_identifier             = "${var.project_name}-final-snapshot"
+  backup_retention_period               = 30
+  backup_window                         = "03:00-04:00"
+  maintenance_window                    = "Mon:04:00-Mon:05:00"
+  enabled_cloudwatch_logs_exports       = ["postgresql"]
+  performance_insights_enabled          = true
   performance_insights_retention_period = 7
 
   tags = merge(var.common_tags, {
