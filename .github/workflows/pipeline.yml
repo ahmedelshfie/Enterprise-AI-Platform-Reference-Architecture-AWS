@@ -1251,6 +1251,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           {
             echo "## 📊 Terraform CI/CD Pipeline Summary"
             echo ""
@@ -1261,92 +1262,65 @@ jobs:
             echo ""
             echo "─────────────────────────────────────────────────────────────"
             echo ""
-            echo "### 🔐 Quality & Security Gates"
+            echo "### 💰 Cost Estimation (Infracost)"
             echo ""
-            echo "| Job | Status |"
-            echo "|-----|--------|"
-            echo "| validate-secrets | ${{ needs.validate-secrets.result }} |"
-            echo "| code-validation | ${{ needs.code-validation.result }} |"
-            echo "| docs-check | ${{ needs.docs-check.result }} |"
-            echo "| dep-scan (Trivy) | ${{ needs.dep-scan.result }} |"
-            echo "| secret-scan (Gitleaks) | ${{ needs.secret-scan.result }} |"
-            echo "| examples-test | ${{ needs.examples-test.result }} |"
-            echo "| terraform-plan | ${{ needs.terraform-plan.result }} |"
-            echo "| no-destroy-gate | ${{ needs.no-destroy-gate.result }} |"
-            echo "| refresh-only-check | ${{ needs.refresh-only-check.result }} |"
-            echo "| policy-check (Conftest) | ${{ needs.policy-check.result }} |"
-            echo "| cost-estimation (Infracost) | ${{ needs.cost-estimation.result }} |"
-            echo "| security-check | ${{ needs.security-check.result }} |"
-            echo "| cis-benchmark (Terrascan) | ${{ needs.cis-benchmark.result }} |"
-            echo "| drift-detect | ${{ needs.drift-detect.result }} |"
-            echo ""
-            echo "─────────────────────────────────────────────────────────────"
-            echo ""
-            echo "### 🚀 DEV Deployment"
-            echo ""
-            echo "| Job | Status |"
-            echo "|-----|--------|"
-            echo "| approve-dev-apply | ${{ needs.approve-dev-apply.result }} |"
-            echo "| plan-dev | ${{ needs.plan-dev.result }} |"
-            echo "| apply-dev | ${{ needs.apply-dev.result }} |"
-            echo ""
-            echo "─────────────────────────────────────────────────────────────"
-            echo ""
-            echo "### 🌍 PROD Deployment"
-            echo ""
-            echo "| Job | Status |"
-            echo "|-----|--------|"
-            echo "| approve-prod-apply | ${{ needs.approve-prod-apply.result }} |"
-            echo "| plan-prod | ${{ needs.plan-prod.result }} |"
-            echo "| apply-prod | ${{ needs.apply-prod.result }} |"
-            echo ""
-            echo "─────────────────────────────────────────────────────────────"
-            echo ""
-            echo "### 🧨 Optional DESTROY"
-            echo ""
-            echo "| Job | Status |"
-            echo "|-----|--------|"
-            echo "| approve-dev-destroy | ${{ needs.approve-dev-destroy.result }} |"
-            echo "| destroy-dev | ${{ needs.destroy-dev.result }} |"
-            echo "| approve-prod-destroy | ${{ needs.approve-prod-destroy.result }} |"
-            echo "| destroy-prod | ${{ needs.destroy-prod.result }} |"
-            echo ""
-            echo "─────────────────────────────────────────────────────────────"
-            echo ""
-            
-            # ========================================================================
-            # Display Infracost report if available
-            # ========================================================================
+
             if [ -f "/tmp/infracost/infracost.json" ]; then
-              echo "### 💰 Cost Estimation (Infracost)"
-              echo ""
-              
-              total_monthly=$(jq -r '.totalMonthlyCost // "N/A"' /tmp/infracost/infracost.json 2>/dev/null || echo "N/A")
-              total_hourly=$(jq -r '.totalHourlyCost // "N/A"' /tmp/infracost/infracost.json 2>/dev/null || echo "N/A")
-              
+              total_monthly=$(jq -r '.totalMonthlyCost // "N/A"' /tmp/infracost/infracost.json)
+              total_hourly=$(jq -r '.totalHourlyCost // "N/A"' /tmp/infracost/infracost.json)
+
               echo "**Total Monthly Cost:** \$${total_monthly}"
               echo "**Total Hourly Cost:** \$${total_hourly}"
               echo ""
-              
-              if jq -e '.projects[].breakdown[].resources[]' /tmp/infracost/infracost.json >/dev/null 2>&1; then
-                echo "**Resource Breakdown:**"
-                echo ""
-                echo "| Resource | Monthly Cost |"
-                echo "|----------|--------------|"
-                jq -r '.projects[].breakdown[].resources[]? | "| \(.name) | \(.monthlyCost // "0") |"' /tmp/infracost/infracost.json 2>/dev/null || echo "No resource breakdown available"
+
+              echo "#### Project Summary"
+              echo ""
+              echo "| Project | Monthly Cost | Hourly Cost |"
+              echo "|---------|--------------|-------------|"
+              jq -r '
+                .projects[]? as $p |
+                "| " + ($p.name // "default") +
+                " | $" + (($p.breakdown.totalMonthlyCost // $p.pastBreakdown.totalMonthlyCost // "0")|tostring) +
+                " | $" + (($p.breakdown.totalHourlyCost // $p.pastBreakdown.totalHourlyCost // "0")|tostring) +
+                " |"
+              ' /tmp/infracost/infracost.json
+              echo ""
+
+              echo "#### Resource Breakdown"
+              echo ""
+              echo "| Resource | Monthly Cost | Hourly Cost |"
+              echo "|----------|--------------|-------------|"
+              jq -r '
+                .projects[]? as $p |
+                (
+                  $p.breakdown.resources // $p.pastBreakdown.resources // []
+                )[]? |
+                "| " + (.name // .resourceType // "unknown") +
+                " | $" + ((.monthlyCost // "0")|tostring) +
+                " | $" + ((.hourlyCost // "0")|tostring) +
+                " |"
+              ' /tmp/infracost/infracost.json
+              echo ""
+
+              echo "#### Infracost Raw Table"
+              echo ""
+              if [ -f "/tmp/infracost/infracost-table.txt" ]; then
+                echo '```text'
+                cat /tmp/infracost/infracost-table.txt
+                echo '```'
+              else
+                echo "_No table artifact found._"
               fi
-              echo ""
+
             else
-              echo "### 💰 Cost Estimation (Infracost)"
+              echo "⚠️ Infracost report not found."
               echo ""
-              echo "⚠️ Infracost report not found"
-              echo "- Check if \`INFRACOST_API_KEY\` is configured"
-              echo "- Verify \`cost-estimation\` job ran successfully"
-              echo ""
+              echo "- Check whether \`INFRACOST_API_KEY\` is configured"
+              echo "- Check whether the \`cost-estimation\` job uploaded the artifact"
             fi
-            
+
+            echo ""
             echo "─────────────────────────────────────────────────────────────"
             echo ""
-            echo "*Generated by Terraform CI/CD Pipeline*"
-            
+            echo "Generated by Terraform CI/CD Pipeline"
           } >> "$GITHUB_STEP_SUMMARY"
