@@ -115,6 +115,33 @@ resource "aws_s3_bucket_public_access_block" "dr" {
   restrict_public_buckets = true
 }
 
+resource "aws_s3_bucket_lifecycle_configuration" "dr" {
+  bucket = aws_s3_bucket.dr.id
+
+  rule {
+    id     = "intelligent_tiering_rule"
+    status = "Enabled"
+
+    transition {
+      days          = 30
+      storage_class = "INTELLIGENT_TIERING"
+    }
+
+    filter {
+      object_size_greater_than = 131072 # 128KB in bytes
+    }
+  }
+
+  rule {
+    id     = "abort_incomplete_multipart_upload"
+    status = "Enabled"
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}
+
 # DR S3 KMS Key
 resource "aws_kms_key" "dr_s3" {
   description             = "KMS key for DR S3 encryption"
