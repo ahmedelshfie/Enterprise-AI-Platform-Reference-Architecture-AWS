@@ -779,6 +779,7 @@ jobs:
   approve-dev-apply:
     name: "✅ Manual approval: DEV APPLY"
     runs-on: ubuntu-latest
+    timeout-minutes: 360
     needs:
       - code-validation
       - docs-check
@@ -937,6 +938,7 @@ jobs:
   approve-prod-apply:
     name: "✅ Manual approval: PROD APPLY"
     runs-on: ubuntu-latest
+    timeout-minutes: 360
     needs: apply-dev
     if: ${{ needs.apply-dev.result == 'success' }}
     steps:
