@@ -24,6 +24,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pull-requests: write
   security-events: write
   id-token: write
