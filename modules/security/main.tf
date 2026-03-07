@@ -409,6 +409,33 @@ resource "aws_s3_bucket_public_access_block" "config" {
   restrict_public_buckets = true
 }
 
+resource "aws_s3_bucket_lifecycle_configuration" "config" {
+  bucket = aws_s3_bucket.config.id
+
+  rule {
+    id     = "abort_incomplete_multipart_upload"
+    status = "Enabled"
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  rule {
+    id     = "intelligent_tiering_rule"
+    status = "Enabled"
+
+    transition {
+      days          = 30
+      storage_class = "INTELLIGENT_TIERING"
+    }
+
+    filter {
+      object_size_greater_than = 131072 # 128KB in bytes
+    }
+  }
+}
+
 # CloudTrail
 resource "aws_cloudtrail" "main" {
   name                          = "${var.project_name}-cloudtrail"
