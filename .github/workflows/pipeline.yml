@@ -254,7 +254,7 @@ jobs:
       - name: Run Gitleaks
         uses: gitleaks/gitleaks-action@v2
         env:
-          GIT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
 
       - name: Secret scan summary
         if: always()
@@ -652,7 +652,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # tfsec-action supported inputs: working_directory, version, format, additional_args, soft_fail, github_token :contentReference[oaicite:2]{index=2}
+      # tfsec-action supported inputs: working_directory, version, format, additional_args, soft_fail, GIT_TOKEN :contentReference[oaicite:2]{index=2}
       - name: Run TFsec (SARIF)
         id: tfsec
         uses: aquasecurity/tfsec-action@v1.0.3
@@ -661,7 +661,7 @@ jobs:
           soft_fail: true
           format: sarif
           additional_args: --out tfsec-results.sarif
-          github_token: ${{ secrets.GITHUB_TOKEN }}
+          GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
 
       - name: Upload TFsec results (SARIF)
         if: ${{ always() && hashFiles('tfsec-results.sarif') != '' }}
@@ -798,7 +798,7 @@ jobs:
       - name: Await approval to deploy DEV
         uses: trstringer/manual-approval@v1
         with:
-          secret: ${{ secrets.GITHUB_TOKEN }}
+          secret: ${{ secrets.GIT_TOKEN }}
           approvers: ${{ github.repository_owner }}
           minimum-approvals: 1
           issue-title: "Approve Terraform DEV APPLY"
@@ -945,7 +945,7 @@ jobs:
       - name: Await approval to deploy PROD
         uses: trstringer/manual-approval@v1
         with:
-          secret: ${{ secrets.GITHUB_TOKEN }}
+          secret: ${{ secrets.GIT_TOKEN }}
           approvers: ${{ github.repository_owner }}
           minimum-approvals: 1
           issue-title: "Approve Terraform PROD APPLY"
@@ -1091,7 +1091,7 @@ jobs:
       - name: Await approval to DESTROY DEV
         uses: trstringer/manual-approval@v1
         with:
-          secret: ${{ secrets.GITHUB_TOKEN }}
+          secret: ${{ secrets.GIT_TOKEN }}
           approvers: ${{ github.repository_owner }}
           minimum-approvals: 1
           issue-title: "Approve Terraform DEV DESTROY"
@@ -1153,7 +1153,7 @@ jobs:
       - name: Await approval to DESTROY PROD
         uses: trstringer/manual-approval@v1
         with:
-          secret: ${{ secrets.GITHUB_TOKEN }}
+          secret: ${{ secrets.GIT_TOKEN }}
           approvers: ${{ github.repository_owner }}
           minimum-approvals: 1
           issue-title: "Approve Terraform PROD DESTROY"
