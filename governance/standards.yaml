@@ -1,0 +1,36 @@
+# CCoE standards baseline.
+# Tune these values to match your real platform standards.
+
+required_tags:
+  - Environment
+  - Owner
+  - CostCenter
+  - ManagedBy
+
+allowed_regions:
+  - us-east-1
+  - us-west-2
+
+# Keep empty if you do not want source-level account allowlist checks.
+allowed_accounts: []
+
+# Applies to Terraform logical names like module labels, variable labels,
+# resource logical names, and outputs.
+identifier_regex: '^[a-z0-9_-]+$'
+
+# If true, the source checker will fail when a resource/module has no obvious
+# tags/default_tags/common_tags block. Keep false at first to avoid noisy fails.
+enforce_tag_presence: false
+
+# If tags are injected through locals/variables, keep the hints below so the
+# script treats those references as acceptable.
+tag_reference_hints:
+  - var.tags
+  - var.common_tags
+  - local.tags
+  - local.common_tags
+  - module.tags
+
+# Exclude any paths that should not be checked by governance source scans.
+ignore_paths:
+  - .terraform

@@ -1,0 +1,102 @@
+name: Terraform CD (Reusable - Azure)
+on:
+  workflow_call:
+    inputs:
+      action:
+        description: "plan | apply | destroy"
+        required: true
+        type: string
+      target_env:
+        description: "dev or prod"
+        required: true
+        type: string
+      workspace:
+        description: "terraform workspace name"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write # Required for OIDC
+
+env:
+  TF_VERSION: "1.6.0"
+  AZURE_LOCATION: "eastus"
+  AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+  AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+  AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+jobs:
+  terraform:
+    name: Terraform ${{ inputs.action }} (${{ inputs.target_env }})
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Azure Login (OIDC)
+        if: ${{ env.AZURE_CLIENT_ID != '' }}
+        uses: azure/login@v2
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+          enable-oidc: true
+
+      - name: Azure Login (Static Credentials)
+        if: ${{ env.AZURE_CLIENT_ID == '' }}
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Terraform Init (backend)
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform init \
+            -input=false \
+            -backend-config="storage_account_name=${{ secrets.TF_BACKEND_STORAGE_ACCOUNT }}" \
+            -backend-config="container_name=${{ secrets.TF_BACKEND_CONTAINER }}" \
+            -backend-config="key=${{ secrets.TF_BACKEND_KEY }}" \
+            -backend-config="resource_group_name=${{ secrets.TF_BACKEND_RESOURCE_GROUP }}" \
+            -upgrade
+
+      - name: Select workspace
+        shell: bash
+        run: terraform workspace select "${{ inputs.workspace }}" || terraform workspace new "${{ inputs.workspace }}"
+
+      - name: Terraform Plan
+        if: ${{ inputs.action == 'plan' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform plan -no-color | tee tfplan-${{ inputs.target_env }}.txt
+
+      - name: Terraform Apply
+        if: ${{ inputs.action == 'apply' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform apply -auto-approve
+
+      - name: Terraform Destroy
+        if: ${{ inputs.action == 'destroy' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform destroy -auto-approve
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          echo "## Terraform CD Summary (Azure)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- action: ${{ inputs.action }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- env: ${{ inputs.target_env }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- workspace: ${{ inputs.workspace }}" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,50 @@
+# Golden Terraform module catalog for this repo
+
+allow_local_modules: true
+allow_git_modules: false
+allow_unlisted_sources: false
+require_version_for_registry_modules: true
+require_version_for_git_modules: true
+deny_unpinned_git_ref: true
+
+ignore_paths:
+  - .terraform
+
+approved_modules:
+  - source: "../../modules/shared_services"
+    require_version: false
+
+  - source: "../../modules/workload_platform"
+    require_version: false
+
+  - source: "../../modules/dr_data"
+    require_version: false
+
+  - source: "../../modules/cicd_iac"
+    require_version: false
+
+  - source: "../../modules/security_baseline"
+    require_version: false
+
+  - source: "../../modules/network_hub"
+    require_version: false
+
+  - source: "../../modules/data_layer"
+    require_version: false
+
+  - source: "../../modules/s3_replication"
+    require_version: false
+
+  - source: "../../modules/ai_ml"
+    require_version: false
+
+  - source: "../../modules/edge"
+    require_version: false
+
+  - source: "terraform-aws-modules/*/aws"
+    require_version: true
+    allowed_versions:
+      - ">= 5.0, < 7.0"
+
+  - source: "hashicorp/*"
+    require_version: true

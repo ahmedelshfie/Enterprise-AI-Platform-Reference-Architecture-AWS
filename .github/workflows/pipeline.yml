@@ -1,0 +1,2192 @@
+name: Terraform CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop, master]
+  pull_request:
+    branches: [main, master]
+  schedule:
+    - cron: "0 6 * * *" # Drift detection every day at 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      destroy_dev:
+        description: "After DEV apply, trigger DESTROY for DEV?"
+        required: true
+        default: "no"
+        type: choice
+        options: ["no", "yes"]
+      destroy_prod:
+        description: "After PROD apply, trigger DESTROY for PROD?"
+        required: true
+        default: "no"
+        type: choice
+        options: ["no", "yes"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+  security-events: write
+  id-token: write
+  deployments: write
+  issues: write
+
+env:
+  TF_VERSION: "1.14.7"
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
+  ENABLE_GITHUB_CODE_SCANNING_UPLOAD: "false"
+  # OIDC role is preferred. Keep repository or organization secret/variable if you use OIDC.
+  AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN || secrets.AWS_ROLE_ARN }}
+
+  # Paths can be overridden with repository/environment variables.
+  TF_ROOT_PREVIEW: ${{ vars.TF_ROOT_PREVIEW || 'envs/prod' }}
+  TF_ROOT_DEV: ${{ vars.TF_ROOT_DEV || 'envs/dr' }}
+  TF_ROOT_PROD: ${{ vars.TF_ROOT_PROD || 'envs/prod' }}
+  TF_COST_ROOT: ${{ vars.TF_COST_ROOT || 'envs/prod' }}
+
+  # Backend settings: prefer vars for bucket/key names, keep secret fallback for compatibility.
+  TF_BACKEND_BUCKET: ${{ vars.TF_BACKEND_BUCKET || secrets.TF_BACKEND_BUCKET }}
+  TF_BACKEND_KEY_PREVIEW: ${{ vars.TF_BACKEND_KEY_PREVIEW || secrets.TF_BACKEND_KEY_PREVIEW || secrets.TF_BACKEND_KEY }}
+  TF_BACKEND_KEY_DEV: ${{ vars.TF_BACKEND_KEY_DEV || secrets.TF_BACKEND_KEY_DEV || secrets.TF_BACKEND_KEY }}
+  TF_BACKEND_KEY_PROD: ${{ vars.TF_BACKEND_KEY_PROD || secrets.TF_BACKEND_KEY_PROD || secrets.TF_BACKEND_KEY }}
+
+  # Optional enforceable security gate. Leave SECURITY_ENFORCE=false to keep scans advisory.
+  SECURITY_ENFORCE: ${{ vars.SECURITY_ENFORCE || 'false' }}
+  SECURITY_MAX_ERRORS: ${{ vars.SECURITY_MAX_ERRORS || '0' }}
+  SECURITY_MAX_WARNINGS: ${{ vars.SECURITY_MAX_WARNINGS || '0' }}
+  SECURITY_MAX_NOTES: ${{ vars.SECURITY_MAX_NOTES || '999999' }}
+
+jobs:
+  validate-secrets:
+    name: "⚠️ Validate Required Secrets and Variables"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check required configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=()
+
+          if [ -z "${AWS_ROLE_ARN:-}" ]; then
+            [ -z "${{ secrets.AWS_ACCESS_KEY_ID }}" ] && missing+=("AWS_ACCESS_KEY_ID")
+            [ -z "${{ secrets.AWS_SECRET_ACCESS_KEY }}" ] && missing+=("AWS_SECRET_ACCESS_KEY")
+          fi
+
+          [ -z "${TF_BACKEND_BUCKET:-}" ] && missing+=("TF_BACKEND_BUCKET")
+          [ -z "${TF_BACKEND_KEY_PREVIEW:-}" ] && missing+=("TF_BACKEND_KEY_PREVIEW (or TF_BACKEND_KEY)")
+          [ -z "${TF_BACKEND_KEY_DEV:-}" ] && missing+=("TF_BACKEND_KEY_DEV (or TF_BACKEND_KEY)")
+          [ -z "${TF_BACKEND_KEY_PROD:-}" ] && missing+=("TF_BACKEND_KEY_PROD (or TF_BACKEND_KEY)")
+
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "❌ Missing required configuration: ${missing[*]}" >&2
+            exit 1
+          fi
+
+          echo "✅ Required configuration is present."
+
+  code-validation:
+    name: Code validation
+    runs-on: ubuntu-latest
+    needs: validate-secrets
+    outputs:
+      terraform-version: ${{ steps.tf-version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install jq
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y jq
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Cache Terraform plugins
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tf-plugins-${{ runner.os }}-${{ env.TF_VERSION }}-${{ hashFiles('**/.terraform.lock.hcl') }}
+          restore-keys: |
+            tf-plugins-${{ runner.os }}-${{ env.TF_VERSION }}-
+            tf-plugins-${{ runner.os }}-
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform Version
+        id: tf-version
+        shell: bash
+        run: echo "version=$(terraform version -json | jq -r '.terraform_version')" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (OIDC)
+        if: ${{ env.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS credentials (static keys)
+        if: ${{ env.AWS_ROLE_ARN == '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Validate environments
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t tf_dirs < <(find envs -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort || true)
+
+          if [ "${#tf_dirs[@]}" -eq 0 ]; then
+            echo "No envs/* directories found. Falling back to root validation."
+            terraform init -backend=false -input=false
+            terraform validate
+            if ! git diff --quiet -- .terraform.lock.hcl; then
+              echo "❌ .terraform.lock.hcl changed. Run terraform init/providers lock locally and commit it." >&2
+              git --no-pager diff -- .terraform.lock.hcl
+              exit 1
+            fi
+          else
+            for d in "${tf_dirs[@]}"; do
+              if find "$d" -maxdepth 1 -name '*.tf' | grep -q .; then
+                echo "Validating Terraform in $d"
+                (
+                  cd "$d"
+                  rm -rf .terraform
+                  terraform init -backend=false -input=false
+                  terraform validate
+                  if ! git diff --quiet -- .terraform.lock.hcl; then
+                    echo "❌ .terraform.lock.hcl changed in $d. Run terraform init/providers lock locally and commit it." >&2
+                    git --no-pager diff -- .terraform.lock.hcl
+                    exit 1
+                  fi
+                )
+              fi
+            done
+          fi
+
+      - name: Terraform Format Check
+        shell: bash
+        run: terraform fmt -check -diff -recursive
+
+      - name: TFLint Setup
+        uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: latest
+
+      - name: TFLint Init
+        shell: bash
+        run: tflint --init
+
+      - name: TFLint Run
+        shell: bash
+        run: tflint --recursive --minimum-failure-severity=error
+
+  docs-check:
+    name: Docs check (terraform-docs)
+    runs-on: ubuntu-latest
+    needs: code-validation
+    if: ${{ needs.code-validation.result == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Render terraform-docs
+        uses: terraform-docs/gh-actions@v1.3.0
+        with:
+          working-dir: .
+          output-file: README.md
+          output-method: inject
+          git-push: "false"
+
+      - name: Fail if docs changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git diff --quiet; then
+            echo "terraform-docs updated README.md. Please run terraform-docs and commit the changes." >&2
+            git --no-pager diff
+            exit 1
+          fi
+
+      - name: Docs summary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Docs Check"
+            echo ""
+            echo "✅ terraform-docs verified (no drift)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  dep-scan:
+    name: Dependency scan (Trivy FS)
+    runs-on: ubuntu-latest
+    needs: code-validation
+    if: ${{ needs.code-validation.result == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Trivy
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y curl gnupg lsb-release
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://aquasecurity.github.io/trivy-repo/deb/public.key \
+            | gpg --dearmor \
+            | sudo tee /etc/apt/keyrings/trivy.gpg > /dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -sc) main" \
+            | sudo tee /etc/apt/sources.list.d/trivy.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y trivy
+          trivy --version
+
+      - name: Run Trivy filesystem scan
+        env:
+          TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db
+          TRIVY_JAVA_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-java-db
+          TRIVY_TIMEOUT: 10m
+        shell: bash
+        run: |
+          set -euo pipefail
+          trivy fs \
+            --skip-dirs .terraform \
+            --skip-dirs .git \
+            --scanners vuln,secret \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --db-repository "$TRIVY_DB_REPOSITORY" \
+            --java-db-repository "$TRIVY_JAVA_DB_REPOSITORY" \
+            --format sarif \
+            --output trivy-fs.sarif \
+            .
+
+      - name: Upload Trivy report artifact
+        if: ${{ always() && hashFiles('trivy-fs.sarif') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-report
+          path: trivy-fs.sarif
+
+      - name: Upload Trivy SARIF to GitHub Code Scanning
+        if: ${{ always() && env.ENABLE_GITHUB_CODE_SCANNING_UPLOAD == 'true' && hashFiles('trivy-fs.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-fs
+
+      - name: Dep scan summary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Dependency Scan"
+            echo ""
+            echo "✅ Trivy FS scan completed (artifact uploaded)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  secret-scan:
+    name: Secret scan (Gitleaks)
+    runs-on: ubuntu-latest
+    needs: code-validation
+    if: ${{ needs.code-validation.result == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
+
+      - name: Secret scan summary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Secret Scan"
+            echo ""
+            echo "✅ Gitleaks scan completed"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  examples-test:
+    name: Examples test (terraform init/validate)
+    runs-on: ubuntu-latest
+    needs: code-validation
+    if: ${{ needs.code-validation.result == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Cache Terraform plugins
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tf-plugins-${{ runner.os }}-${{ env.TF_VERSION }}-${{ hashFiles('**/.terraform.lock.hcl') }}
+          restore-keys: |
+            tf-plugins-${{ runner.os }}-${{ env.TF_VERSION }}-
+            tf-plugins-${{ runner.os }}-
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Validate examples/*
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -d "examples" ]; then
+            for d in examples/*; do
+              if [ -d "$d" ]; then
+                echo "Testing example $d"
+                (
+                  cd "$d"
+                  terraform init -backend=false -input=false -lockfile=readonly
+                  terraform validate
+                )
+              fi
+            done
+          else
+            echo "No examples/ directory found, skipping."
+          fi
+
+  standards-check:
+    name: Standards check (naming/tags/regions/accounts)
+    runs-on: ubuntu-latest
+    needs: code-validation
+    if: ${{ needs.code-validation.result == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install pyyaml python-hcl2
+
+      - name: Run standards checks
+        shell: bash
+        run: python scripts/check_standards.py --config governance/standards.yaml --root .
+
+  golden-modules-check:
+    name: Golden Terraform modules check
+    runs-on: ubuntu-latest
+    needs: code-validation
+    if: ${{ needs.code-validation.result == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install pyyaml python-hcl2
+
+      - name: Check approved module sources and versions
+        shell: bash
+        run: python scripts/check_approved_modules.py --config governance/approved-modules.yaml --root .
+
+  terraform-plan-preview:
+    name: Terraform plan (preview)
+    runs-on: ubuntu-latest
+    needs:
+      - code-validation
+      - docs-check
+      - dep-scan
+      - secret-scan
+      - examples-test
+      - standards-check
+      - golden-modules-check
+    if: ${{ needs.code-validation.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop'))) }}
+    concurrency:
+      group: terraform-preview
+      cancel-in-progress: false
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Cache Terraform plugins
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tf-plugins-${{ runner.os }}-${{ env.TF_VERSION }}-${{ hashFiles('**/.terraform.lock.hcl') }}
+          restore-keys: |
+            tf-plugins-${{ runner.os }}-${{ env.TF_VERSION }}-
+            tf-plugins-${{ runner.os }}-
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        if: ${{ env.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS credentials (static keys)
+        if: ${{ env.AWS_ROLE_ARN == '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_ROOT_PREVIEW }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform init \
+            -input=false \
+            -backend-config="bucket=${TF_BACKEND_BUCKET}" \
+            -backend-config="key=${TF_BACKEND_KEY_PREVIEW}" \
+            -backend-config="region=${AWS_REGION}"
+
+      - name: Terraform Plan (preview)
+        working-directory: ${{ env.TF_ROOT_PREVIEW }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f terraform.tfvars || { echo "terraform.tfvars not found in $(pwd)" >&2; exit 1; }
+          terraform plan \
+            -lock-timeout=5m \
+            -no-color \
+            -out=tfplan-preview.bin \
+            -var-file="terraform.tfvars" \
+            | tee tfplan-preview.txt
+          test -s tfplan-preview.bin
+
+      - name: Upload preview plan artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-plan-preview
+          path: |
+            ${{ env.TF_ROOT_PREVIEW }}/tfplan-preview.txt
+            ${{ env.TF_ROOT_PREVIEW }}/tfplan-preview.bin
+
+  no-destroy-preview:
+    name: Prevent destructive changes (preview)
+    runs-on: ubuntu-latest
+    needs: terraform-plan-preview
+    if: ${{ needs.terraform-plan-preview.result == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download preview plan artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-plan-preview
+          path: /tmp/previewplan
+
+      - name: Install jq
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y jq
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform Init (providers only, no backend)
+        working-directory: ${{ env.TF_ROOT_PREVIEW }}
+        shell: bash
+        run: terraform init -input=false -backend=false -lockfile=readonly
+
+      - name: Convert plan to JSON
+        working-directory: ${{ env.TF_ROOT_PREVIEW }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PLAN_BIN=$(find /tmp/previewplan -type f -name 'tfplan-preview.bin' | head -n1)
+          test -n "$PLAN_BIN"
+          terraform show -json "$PLAN_BIN" > tfplan-preview.json
+          test -s tfplan-preview.json
+
+      - name: Block delete operations
+        working-directory: ${{ env.TF_ROOT_PREVIEW }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          deletes=$(jq '[.resource_changes[]? | select(.change.actions | index("delete"))] | length' tfplan-preview.json)
+          if [ "$deletes" -gt 0 ]; then
+            echo "❌ Terraform preview plan contains DELETE actions ($deletes). Blocking pipeline."
+            exit 1
+          fi
+          echo "✅ No destructive changes detected in preview plan."
+
+  policy-plan-preview:
+    name: Policy-as-Code (preview plan)
+    runs-on: ubuntu-latest
+    needs: terraform-plan-preview
+    if: ${{ needs.terraform-plan-preview.result == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download preview plan artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-plan-preview
+          path: /tmp/previewplan
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform Init (providers only, no backend)
+        working-directory: ${{ env.TF_ROOT_PREVIEW }}
+        shell: bash
+        run: terraform init -input=false -backend=false -lockfile=readonly
+
+      - name: Install Conftest
+        shell: bash
+        run: |
+          set -euo pipefail
+          CONFTEST_VERSION="0.56.0"
+          curl -sSL -o conftest.tar.gz "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
+          tar -xzf conftest.tar.gz conftest
+          sudo mv conftest /usr/local/bin/
+          conftest --version
+
+      - name: Terraform Show JSON
+        working-directory: ${{ env.TF_ROOT_PREVIEW }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PLAN_BIN=$(find /tmp/previewplan -type f -name 'tfplan-preview.bin' | head -n1)
+          test -n "$PLAN_BIN"
+          terraform show -json "$PLAN_BIN" > tfplan-preview.json
+          test -s tfplan-preview.json
+
+      - name: Conftest policy test
+        working-directory: ${{ env.TF_ROOT_PREVIEW }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          conftest test tfplan-preview.json -p "$GITHUB_WORKSPACE/policy/plan" --data "$GITHUB_WORKSPACE/governance/standards.yaml"
+
+  refresh-only-check:
+    name: Refresh-only drift check
+    runs-on: ubuntu-latest
+    needs:
+      - no-destroy-preview
+      - policy-plan-preview
+    if: ${{ needs.no-destroy-preview.result == 'success' && needs.policy-plan-preview.result == 'success' }}
+    concurrency:
+      group: terraform-preview
+      cancel-in-progress: false
+    outputs:
+      drift_detected: ${{ steps.refresh.outputs.exit_code == '2' }}
+      exit_code: ${{ steps.refresh.outputs.exit_code }}
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        if: ${{ env.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS credentials (static keys)
+        if: ${{ env.AWS_ROLE_ARN == '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init (providers + backend)
+        working-directory: ${{ env.TF_ROOT_PREVIEW }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform init \
+            -input=false \
+            -backend-config="bucket=${TF_BACKEND_BUCKET}" \
+            -backend-config="key=${TF_BACKEND_KEY_PREVIEW}" \
+            -backend-config="region=${AWS_REGION}"
+
+      - name: Refresh-only plan (detailed exit code)
+        id: refresh
+        working-directory: ${{ env.TF_ROOT_PREVIEW }}
+        shell: bash
+        run: |
+          set +e
+          test -f terraform.tfvars || { echo "terraform.tfvars not found in $(pwd)" >&2; exit 1; }
+          terraform plan -refresh-only -lock-timeout=5m -detailed-exitcode -no-color -var-file="terraform.tfvars"
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" -eq 1 ]; then
+            echo "❌ Refresh-only plan failed." >&2
+            exit 1
+          fi
+          exit 0
+
+      - name: Refresh-only summary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Refresh-only Drift Check"
+            echo ""
+            if [ "${{ steps.refresh.outputs.exit_code }}" = "2" ]; then
+              echo "⚠️ Drift detected in refresh-only plan (exit code 2)."
+            else
+              echo "✅ No drift detected in refresh-only plan."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  cost-estimation:
+    name: Cost estimation (Infracost)
+    runs-on: ubuntu-latest
+    needs:
+      - code-validation
+      - docs-check
+      - dep-scan
+      - secret-scan
+      - examples-test
+      - standards-check
+      - golden-modules-check
+    if: ${{ needs.code-validation.result == 'success' }}
+    outputs:
+      available: ${{ steps.cost-metrics.outputs.available }}
+      total_monthly: ${{ steps.cost-metrics.outputs.total_monthly }}
+      total_hourly: ${{ steps.cost-metrics.outputs.total_hourly }}
+    env:
+      INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - name: Checkout
+        if: ${{ env.INFRACOST_API_KEY != '' }}
+        uses: actions/checkout@v4
+
+      - name: Create TF plugin cache dir
+        if: ${{ env.INFRACOST_API_KEY != '' }}
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Setup Terraform
+        if: ${{ env.INFRACOST_API_KEY != '' }}
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Setup Infracost
+        if: ${{ env.INFRACOST_API_KEY != '' }}
+        uses: infracost/actions/setup@v3
+        with:
+          api-key: ${{ env.INFRACOST_API_KEY }}
+
+      - name: Terraform Init (cost root, no backend)
+        if: ${{ env.INFRACOST_API_KEY != '' }}
+        working-directory: ${{ env.TF_COST_ROOT }}
+        shell: bash
+        run: terraform init -backend=false -input=false -lockfile=readonly
+
+      - name: Generate Infracost report
+        if: ${{ env.INFRACOST_API_KEY != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          infracost breakdown \
+            --path="${TF_ROOT_PROD}" \
+            --format=json \
+            --out-file=/tmp/infracost-prod.json
+
+          infracost breakdown \
+            --path="${TF_ROOT_DEV}" \
+            --format=json \
+            --out-file=/tmp/infracost-dr.json
+
+          infracost output \
+            --path=/tmp/infracost-prod.json \
+            --format=table \
+            --out-file=/tmp/infracost-prod-table.txt
+
+          infracost output \
+            --path=/tmp/infracost-dr.json \
+            --format=table \
+            --out-file=/tmp/infracost-dr-table.txt
+
+      - name: Upload Infracost report
+        if: ${{ env.INFRACOST_API_KEY != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: infracost-report
+          path: |
+            /tmp/infracost-prod.json
+            /tmp/infracost-dr.json
+            /tmp/infracost-prod-table.txt
+            /tmp/infracost-dr-table.txt
+
+      - name: Publish cost outputs
+        id: cost-metrics
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          prod_monthly="0"
+          prod_hourly="0"
+          dr_monthly="0"
+          dr_hourly="0"
+
+          if [ -f /tmp/infracost-prod.json ]; then
+            prod_monthly=$(jq -r '.totalMonthlyCost // "0"' /tmp/infracost-prod.json)
+            prod_hourly=$(jq -r '.totalHourlyCost // "0"' /tmp/infracost-prod.json)
+          fi
+
+          if [ -f /tmp/infracost-dr.json ]; then
+            dr_monthly=$(jq -r '.totalMonthlyCost // "0"' /tmp/infracost-dr.json)
+            dr_hourly=$(jq -r '.totalHourlyCost // "0"' /tmp/infracost-dr.json)
+          fi
+
+          total_monthly=$(awk "BEGIN {print ${prod_monthly} + ${dr_monthly}}")
+          total_hourly=$(awk "BEGIN {print ${prod_hourly} + ${dr_hourly}}")
+
+          if [ -f /tmp/infracost-prod.json ] || [ -f /tmp/infracost-dr.json ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "total_monthly=${total_monthly}" >> "$GITHUB_OUTPUT"
+            echo "total_hourly=${total_hourly}" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "total_monthly=N/A" >> "$GITHUB_OUTPUT"
+            echo "total_hourly=N/A" >> "$GITHUB_OUTPUT"
+          fi
+
+  security-check:
+    name: Security check (tfsec + checkov)
+    runs-on: ubuntu-latest
+    needs:
+      - code-validation
+      - docs-check
+      - dep-scan
+      - secret-scan
+      - examples-test
+      - standards-check
+      - golden-modules-check
+    if: ${{ needs.code-validation.result == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run TFsec (SARIF)
+        id: tfsec
+        uses: aquasecurity/tfsec-action@v1.0.3
+        with:
+          working_directory: .
+          soft_fail: true
+          format: sarif
+          additional_args: --out tfsec-results.sarif
+
+      - name: Upload TFsec report artifact
+        if: ${{ always() && hashFiles('tfsec-results.sarif') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfsec-report
+          path: tfsec-results.sarif
+
+      - name: Upload TFsec SARIF to GitHub Code Scanning
+        if: ${{ always() && env.ENABLE_GITHUB_CODE_SCANNING_UPLOAD == 'true' && hashFiles('tfsec-results.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: tfsec-results.sarif
+          category: tfsec
+
+      - name: Run Checkov (Terraform)
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: .
+          framework: terraform
+          output_format: sarif
+          output_file_path: checkov-results.sarif
+          soft_fail: true
+
+      - name: Upload Checkov report artifact
+        if: ${{ always() && hashFiles('checkov-results.sarif') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkov-report
+          path: checkov-results.sarif
+
+      - name: Upload Checkov SARIF to GitHub Code Scanning
+        if: ${{ always() && env.ENABLE_GITHUB_CODE_SCANNING_UPLOAD == 'true' && hashFiles('checkov-results.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: checkov-results.sarif
+          category: checkov
+
+  security-gate:
+    name: Security gate (thresholds + evidence)
+    runs-on: ubuntu-latest
+    needs:
+      - dep-scan
+      - security-check
+    if: ${{ always() && needs.dep-scan.result != 'cancelled' && needs.security-check.result != 'cancelled' }}
+    outputs:
+      total_errors: ${{ steps.evaluate.outputs.total_errors }}
+      total_warnings: ${{ steps.evaluate.outputs.total_warnings }}
+      total_notes: ${{ steps.evaluate.outputs.total_notes }}
+      total_findings: ${{ steps.evaluate.outputs.total_findings }}
+      enforce: ${{ steps.evaluate.outputs.enforce }}
+      gate_status: ${{ steps.evaluate.outputs.gate_status }}
+    steps:
+      - name: Download Trivy SARIF artifact
+        if: ${{ needs.dep-scan.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: trivy-report
+          path: /tmp/sarif
+        continue-on-error: true
+
+      - name: Download TFsec SARIF artifact
+        if: ${{ needs.security-check.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: tfsec-report
+          path: /tmp/sarif
+        continue-on-error: true
+
+      - name: Download Checkov SARIF artifact
+        if: ${{ needs.security-check.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: checkov-report
+          path: /tmp/sarif
+        continue-on-error: true
+
+      - name: Install jq
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y jq
+
+      - name: Evaluate SARIF thresholds
+        id: evaluate
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          total_errors=0
+          total_warnings=0
+          total_notes=0
+          total_findings=0
+
+          mapfile -t SARIF_FILES < <(find /tmp/sarif -type f -name "*.sarif" 2>/dev/null | sort || true)
+
+          for file in "${SARIF_FILES[@]}"; do
+            errors=$(jq '[.runs[].results[]? | select(.level == "error")] | length' "$file")
+            warnings=$(jq '[.runs[].results[]? | select(.level == "warning")] | length' "$file")
+            notes=$(jq '[.runs[].results[]? | select(.level == "note")] | length' "$file")
+            total=$(jq '[.runs[].results[]?] | length' "$file")
+
+            total_errors=$((total_errors + errors))
+            total_warnings=$((total_warnings + warnings))
+            total_notes=$((total_notes + notes))
+            total_findings=$((total_findings + total))
+          done
+
+          echo "total_errors=${total_errors}" >> "$GITHUB_OUTPUT"
+          echo "total_warnings=${total_warnings}" >> "$GITHUB_OUTPUT"
+          echo "total_notes=${total_notes}" >> "$GITHUB_OUTPUT"
+          echo "total_findings=${total_findings}" >> "$GITHUB_OUTPUT"
+          echo "enforce=${SECURITY_ENFORCE}" >> "$GITHUB_OUTPUT"
+
+          gate_status="pass"
+          if [ "${SECURITY_ENFORCE}" = "true" ]; then
+            if [ "${total_errors}" -gt "${SECURITY_MAX_ERRORS}" ] || \
+               [ "${total_warnings}" -gt "${SECURITY_MAX_WARNINGS}" ] || \
+               [ "${total_notes}" -gt "${SECURITY_MAX_NOTES}" ]; then
+              gate_status="fail"
+            fi
+          fi
+          echo "gate_status=${gate_status}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Security Gate"
+            echo ""
+            echo "| Setting | Value |"
+            echo "|---------|-------|"
+            echo "| Enforcement | ${SECURITY_ENFORCE} |"
+            echo "| Max errors | ${SECURITY_MAX_ERRORS} |"
+            echo "| Max warnings | ${SECURITY_MAX_WARNINGS} |"
+            echo "| Max notes | ${SECURITY_MAX_NOTES} |"
+            echo ""
+            echo "| Metric | Value |"
+            echo "|--------|-------|"
+            echo "| Errors | ${total_errors} |"
+            echo "| Warnings | ${total_warnings} |"
+            echo "| Notes | ${total_notes} |"
+            echo "| Total findings | ${total_findings} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${gate_status}" = "fail" ]; then
+            echo "❌ Security gate failed: SARIF findings exceeded configured thresholds." >&2
+            exit 1
+          fi
+
+  cis-benchmark:
+    name: CIS benchmark (Terrascan)
+    runs-on: ubuntu-latest
+    needs:
+      - code-validation
+      - docs-check
+      - dep-scan
+      - secret-scan
+      - examples-test
+      - standards-check
+      - golden-modules-check
+    if: ${{ needs.code-validation.result == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run Terrascan
+        uses: tenable/terrascan-action@v1.4.1
+        with:
+          iac_type: terraform
+          iac_version: v14
+          iac_dir: .
+          policy_type: aws
+          only_warn: true
+          sarif_upload: false
+          verbose: true
+
+  plan-dev:
+    name: Terraform Plan (dev)
+    runs-on: ubuntu-latest
+    needs:
+      - code-validation
+      - docs-check
+      - dep-scan
+      - secret-scan
+      - examples-test
+      - standards-check
+      - golden-modules-check
+      - cost-estimation
+      - security-check
+      - security-gate
+      - cis-benchmark
+    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop')) || github.event_name == 'workflow_dispatch' }}
+    concurrency:
+      group: terraform-dev
+      cancel-in-progress: false
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Cache Terraform plugins
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tf-plugins-${{ runner.os }}-${{ env.TF_VERSION }}-${{ hashFiles('**/.terraform.lock.hcl') }}
+          restore-keys: |
+            tf-plugins-${{ runner.os }}-${{ env.TF_VERSION }}-
+            tf-plugins-${{ runner.os }}-
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        if: ${{ env.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS credentials (static keys)
+        if: ${{ env.AWS_ROLE_ARN == '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_ROOT_DEV }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform init \
+            -input=false \
+            -backend-config="bucket=${TF_BACKEND_BUCKET}" \
+            -backend-config="key=${TF_BACKEND_KEY_DEV}" \
+            -backend-config="region=${AWS_REGION}"
+
+      - name: Terraform Plan (dev)
+        working-directory: ${{ env.TF_ROOT_DEV }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f terraform.tfvars || { echo "terraform.tfvars not found in $(pwd)" >&2; exit 1; }
+          terraform plan \
+            -lock-timeout=5m \
+            -no-color \
+            -out=tfplan-dev.bin \
+            -var-file="terraform.tfvars" \
+            | tee tfplan-dev.txt
+          test -s tfplan-dev.bin
+
+      - name: Upload DEV plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-plan-dev
+          path: |
+            ${{ env.TF_ROOT_DEV }}/tfplan-dev.txt
+            ${{ env.TF_ROOT_DEV }}/tfplan-dev.bin
+
+  no-destroy-dev:
+    name: Prevent destructive changes (dev)
+    runs-on: ubuntu-latest
+    needs: plan-dev
+    if: ${{ needs.plan-dev.result == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download DEV plan
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-plan-dev
+          path: /tmp/devplan
+
+      - name: Install jq
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y jq
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform Init (providers only, no backend)
+        working-directory: ${{ env.TF_ROOT_DEV }}
+        shell: bash
+        run: terraform init -input=false -backend=false -lockfile=readonly
+
+      - name: Convert plan to JSON
+        working-directory: ${{ env.TF_ROOT_DEV }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PLAN_BIN=$(find /tmp/devplan -type f -name 'tfplan-dev.bin' | head -n1)
+          test -n "$PLAN_BIN"
+          terraform show -json "$PLAN_BIN" > tfplan-dev.json
+          test -s tfplan-dev.json
+
+      - name: Block delete operations
+        working-directory: ${{ env.TF_ROOT_DEV }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          deletes=$(jq '[.resource_changes[]? | select(.change.actions | index("delete"))] | length' tfplan-dev.json)
+          if [ "$deletes" -gt 0 ]; then
+            echo "❌ Terraform DEV plan contains DELETE actions ($deletes). Blocking pipeline."
+            exit 1
+          fi
+          echo "✅ No destructive changes detected in DEV plan."
+
+  policy-plan-dev:
+    name: Policy-as-Code (dev plan)
+    runs-on: ubuntu-latest
+    needs: plan-dev
+    if: ${{ needs.plan-dev.result == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download DEV plan
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-plan-dev
+          path: /tmp/devplan
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform Init (providers only, no backend)
+        working-directory: ${{ env.TF_ROOT_DEV }}
+        shell: bash
+        run: terraform init -input=false -backend=false -lockfile=readonly
+
+      - name: Install Conftest
+        shell: bash
+        run: |
+          set -euo pipefail
+          CONFTEST_VERSION="0.56.0"
+          curl -sSL -o conftest.tar.gz "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
+          tar -xzf conftest.tar.gz conftest
+          sudo mv conftest /usr/local/bin/
+          conftest --version
+
+      - name: Terraform Show JSON
+        working-directory: ${{ env.TF_ROOT_DEV }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PLAN_BIN=$(find /tmp/devplan -type f -name 'tfplan-dev.bin' | head -n1)
+          test -n "$PLAN_BIN"
+          terraform show -json "$PLAN_BIN" > tfplan-dev.json
+          test -s tfplan-dev.json
+
+      - name: Conftest policy test
+        working-directory: ${{ env.TF_ROOT_DEV }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          conftest test tfplan-dev.json -p "$GITHUB_WORKSPACE/policy/plan" --data "$GITHUB_WORKSPACE/governance/standards.yaml"
+
+  approve-dev-apply:
+    name: "✅ Manual approval: DEV APPLY"
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    needs:
+      - plan-dev
+      - no-destroy-dev
+      - policy-plan-dev
+      - cost-estimation
+      - security-gate
+      - cis-benchmark
+    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop')) || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - name: Await approval to deploy DEV
+        uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ secrets.GIT_TOKEN }}
+          approvers: ${{ github.repository_owner }}
+          minimum-approvals: 1
+          issue-title: "Approve Terraform DEV APPLY"
+          issue-body: |
+            Approve Terraform APPLY to DEV.
+            ⏱ Approval timeout: 6 hours
+
+            Actor: ${{ github.actor }}
+            Repo: ${{ github.repository }}
+            Branch: ${{ github.ref_name }}
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  apply-dev:
+    name: Apply (dev)
+    runs-on: ubuntu-latest
+    needs: approve-dev-apply
+    if: ${{ needs.approve-dev-apply.result == 'success' }}
+    environment:
+      name: dev
+    concurrency:
+      group: terraform-dev
+      cancel-in-progress: false
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download DEV plan
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-plan-dev
+          path: /tmp/devplan
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        if: ${{ env.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS credentials (static keys)
+        if: ${{ env.AWS_ROLE_ARN == '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_ROOT_DEV }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform init \
+            -input=false \
+            -backend-config="bucket=${TF_BACKEND_BUCKET}" \
+            -backend-config="key=${TF_BACKEND_KEY_DEV}" \
+            -backend-config="region=${AWS_REGION}"
+
+      - name: Terraform Apply (dev)
+        working-directory: ${{ env.TF_ROOT_DEV }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PLAN_BIN=$(find /tmp/devplan -type f -name 'tfplan-dev.bin' | head -n1)
+          test -n "$PLAN_BIN"
+          terraform apply -lock-timeout=5m -auto-approve "$PLAN_BIN"
+
+  plan-prod:
+    name: Terraform Plan (prod)
+    runs-on: ubuntu-latest
+    needs: apply-dev
+    if: ${{ needs.apply-dev.result == 'success' && ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || github.event_name == 'workflow_dispatch') }}
+    concurrency:
+      group: terraform-prod
+      cancel-in-progress: false
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Cache Terraform plugins
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tf-plugins-${{ runner.os }}-${{ env.TF_VERSION }}-${{ hashFiles('**/.terraform.lock.hcl') }}
+          restore-keys: |
+            tf-plugins-${{ runner.os }}-${{ env.TF_VERSION }}-
+            tf-plugins-${{ runner.os }}-
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        if: ${{ env.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS credentials (static keys)
+        if: ${{ env.AWS_ROLE_ARN == '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_ROOT_PROD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform init \
+            -input=false \
+            -backend-config="bucket=${TF_BACKEND_BUCKET}" \
+            -backend-config="key=${TF_BACKEND_KEY_PROD}" \
+            -backend-config="region=${AWS_REGION}"
+
+      - name: Terraform Plan (prod)
+        working-directory: ${{ env.TF_ROOT_PROD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f terraform.tfvars || { echo "terraform.tfvars not found in $(pwd)" >&2; exit 1; }
+          terraform plan \
+            -lock-timeout=5m \
+            -no-color \
+            -out=tfplan-prod.bin \
+            -var-file="terraform.tfvars" \
+            | tee tfplan-prod.txt
+          test -s tfplan-prod.bin
+
+      - name: Upload PROD plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-plan-prod
+          path: |
+            ${{ env.TF_ROOT_PROD }}/tfplan-prod.txt
+            ${{ env.TF_ROOT_PROD }}/tfplan-prod.bin
+
+  no-destroy-prod:
+    name: Prevent destructive changes (prod)
+    runs-on: ubuntu-latest
+    needs: plan-prod
+    if: ${{ needs.plan-prod.result == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download PROD plan
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-plan-prod
+          path: /tmp/prodplan
+
+      - name: Install jq
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y jq
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform Init (providers only, no backend)
+        working-directory: ${{ env.TF_ROOT_PROD }}
+        shell: bash
+        run: terraform init -input=false -backend=false -lockfile=readonly
+
+      - name: Convert plan to JSON
+        working-directory: ${{ env.TF_ROOT_PROD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PLAN_BIN=$(find /tmp/prodplan -type f -name 'tfplan-prod.bin' | head -n1)
+          test -n "$PLAN_BIN"
+          terraform show -json "$PLAN_BIN" > tfplan-prod.json
+          test -s tfplan-prod.json
+
+      - name: Block delete operations
+        working-directory: ${{ env.TF_ROOT_PROD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          deletes=$(jq '[.resource_changes[]? | select(.change.actions | index("delete"))] | length' tfplan-prod.json)
+          if [ "$deletes" -gt 0 ]; then
+            echo "❌ Terraform PROD plan contains DELETE actions ($deletes). Blocking pipeline."
+            exit 1
+          fi
+          echo "✅ No destructive changes detected in PROD plan."
+
+  policy-plan-prod:
+    name: Policy-as-Code (prod plan)
+    runs-on: ubuntu-latest
+    needs: plan-prod
+    if: ${{ needs.plan-prod.result == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download PROD plan
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-plan-prod
+          path: /tmp/prodplan
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform Init (providers only, no backend)
+        working-directory: ${{ env.TF_ROOT_PROD }}
+        shell: bash
+        run: terraform init -input=false -backend=false -lockfile=readonly
+
+      - name: Install Conftest
+        shell: bash
+        run: |
+          set -euo pipefail
+          CONFTEST_VERSION="0.56.0"
+          curl -sSL -o conftest.tar.gz "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
+          tar -xzf conftest.tar.gz conftest
+          sudo mv conftest /usr/local/bin/
+          conftest --version
+
+      - name: Terraform Show JSON
+        working-directory: ${{ env.TF_ROOT_PROD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PLAN_BIN=$(find /tmp/prodplan -type f -name 'tfplan-prod.bin' | head -n1)
+          test -n "$PLAN_BIN"
+          terraform show -json "$PLAN_BIN" > tfplan-prod.json
+          test -s tfplan-prod.json
+
+      - name: Conftest policy test
+        working-directory: ${{ env.TF_ROOT_PROD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          conftest test tfplan-prod.json -p "$GITHUB_WORKSPACE/policy/plan" --data "$GITHUB_WORKSPACE/governance/standards.yaml"
+
+  approve-prod-apply:
+    name: "✅ Manual approval: PROD APPLY"
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    needs:
+      - no-destroy-prod
+      - policy-plan-prod
+    if: ${{ needs.no-destroy-prod.result == 'success' && needs.policy-plan-prod.result == 'success' && ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || github.event_name == 'workflow_dispatch') }}
+    steps:
+      - name: Await approval to deploy PROD
+        uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ secrets.GIT_TOKEN }}
+          approvers: ${{ github.repository_owner }}
+          minimum-approvals: 1
+          issue-title: "Approve Terraform PROD APPLY"
+          issue-body: |
+            Approve Terraform APPLY to PROD.
+            ⏱ Approval timeout: 6 hours
+
+            Actor: ${{ github.actor }}
+            Repo: ${{ github.repository }}
+            Branch: ${{ github.ref_name }}
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  apply-prod:
+    name: Apply (prod)
+    runs-on: ubuntu-latest
+    needs: approve-prod-apply
+    if: ${{ needs.approve-prod-apply.result == 'success' }}
+    environment:
+      name: prod
+    concurrency:
+      group: terraform-prod
+      cancel-in-progress: false
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download PROD plan
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-plan-prod
+          path: /tmp/prodplan
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        if: ${{ env.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS credentials (static keys)
+        if: ${{ env.AWS_ROLE_ARN == '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_ROOT_PROD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform init \
+            -input=false \
+            -backend-config="bucket=${TF_BACKEND_BUCKET}" \
+            -backend-config="key=${TF_BACKEND_KEY_PROD}" \
+            -backend-config="region=${AWS_REGION}"
+
+      - name: Terraform Apply (prod)
+        working-directory: ${{ env.TF_ROOT_PROD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PLAN_BIN=$(find /tmp/prodplan -type f -name 'tfplan-prod.bin' | head -n1)
+          test -n "$PLAN_BIN"
+          terraform apply -lock-timeout=5m -auto-approve "$PLAN_BIN"
+
+  drift-detect:
+    name: Drift detection (scheduled)
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    concurrency:
+      group: terraform-prod
+      cancel-in-progress: false
+    outputs:
+      exit_code: ${{ steps.drift.outputs.exit_code }}
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        if: ${{ env.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS credentials (static keys)
+        if: ${{ env.AWS_ROLE_ARN == '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_ROOT_PROD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform init \
+            -input=false \
+            -backend-config="bucket=${TF_BACKEND_BUCKET}" \
+            -backend-config="key=${TF_BACKEND_KEY_PROD}" \
+            -backend-config="region=${AWS_REGION}"
+
+      - name: Drift check (plan detailed exit code)
+        id: drift
+        working-directory: ${{ env.TF_ROOT_PROD }}
+        shell: bash
+        run: |
+          set +e
+          test -f terraform.tfvars || { echo "terraform.tfvars not found in $(pwd)" >&2; exit 1; }
+          terraform plan -lock-timeout=5m -detailed-exitcode -no-color -var-file="terraform.tfvars" \
+            | tee drift-plan.txt
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" -eq 1 ]; then exit 1; fi
+          exit 0
+
+      - name: Upload drift plan
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drift-plan
+          path: ${{ env.TF_ROOT_PROD }}/drift-plan.txt
+
+  approve-dev-destroy:
+    name: "🧨 Manual approval: DEV DESTROY"
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    needs: apply-dev
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.destroy_dev == 'yes' && needs.apply-dev.result == 'success' }}
+    steps:
+      - name: Await approval to DESTROY DEV
+        uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ secrets.GIT_TOKEN }}
+          approvers: ${{ github.repository_owner }}
+          minimum-approvals: 1
+          issue-title: "Approve Terraform DEV DESTROY"
+          issue-body: |
+            Approve Terraform DESTROY for DEV.
+            ⏱ Approval timeout: 6 hours
+
+            Actor: ${{ github.actor }}
+            Repo: ${{ github.repository }}
+            Branch: ${{ github.ref_name }}
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  destroy-dev:
+    name: Destroy DEV
+    runs-on: ubuntu-latest
+    needs: approve-dev-destroy
+    if: ${{ needs.approve-dev-destroy.result == 'success' }}
+    environment:
+      name: destroy-dev
+    concurrency:
+      group: terraform-dev
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        if: ${{ env.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS credentials (static keys)
+        if: ${{ env.AWS_ROLE_ARN == '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_ROOT_DEV }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform init \
+            -input=false \
+            -backend-config="bucket=${TF_BACKEND_BUCKET}" \
+            -backend-config="key=${TF_BACKEND_KEY_DEV}" \
+            -backend-config="region=${AWS_REGION}"
+
+      - name: Terraform Destroy (dev)
+        working-directory: ${{ env.TF_ROOT_DEV }}
+        shell: bash
+        run: terraform destroy -lock-timeout=5m -auto-approve
+
+  approve-prod-destroy:
+    name: "🧨 Manual approval: PROD DESTROY"
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    needs: apply-prod
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.destroy_prod == 'yes' && needs.apply-prod.result == 'success' }}
+    steps:
+      - name: Await approval to DESTROY PROD
+        uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ secrets.GIT_TOKEN }}
+          approvers: ${{ github.repository_owner }}
+          minimum-approvals: 1
+          issue-title: "Approve Terraform PROD DESTROY"
+          issue-body: |
+            Approve Terraform DESTROY for PROD.
+            ⏱ Approval timeout: 6 hours
+
+            Actor: ${{ github.actor }}
+            Repo: ${{ github.repository }}
+            Branch: ${{ github.ref_name }}
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  destroy-prod:
+    name: Destroy PROD
+    runs-on: ubuntu-latest
+    needs: approve-prod-destroy
+    if: ${{ needs.approve-prod-destroy.result == 'success' }}
+    environment:
+      name: destroy-prod
+    concurrency:
+      group: terraform-prod
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create TF plugin cache dir
+        shell: bash
+        run: mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        if: ${{ env.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS credentials (static keys)
+        if: ${{ env.AWS_ROLE_ARN == '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_ROOT_PROD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform init \
+            -input=false \
+            -backend-config="bucket=${TF_BACKEND_BUCKET}" \
+            -backend-config="key=${TF_BACKEND_KEY_PROD}" \
+            -backend-config="region=${AWS_REGION}"
+
+      - name: Terraform Destroy (prod)
+        working-directory: ${{ env.TF_ROOT_PROD }}
+        shell: bash
+        run: terraform destroy -lock-timeout=5m -auto-approve
+
+  cloud-architects:
+    name: Cloud architects (summary + evidence)
+    runs-on: ubuntu-latest
+    if: always()
+    needs:
+      - validate-secrets
+      - code-validation
+      - docs-check
+      - dep-scan
+      - secret-scan
+      - examples-test
+      - standards-check
+      - golden-modules-check
+      - terraform-plan-preview
+      - no-destroy-preview
+      - policy-plan-preview
+      - refresh-only-check
+      - cost-estimation
+      - security-check
+      - security-gate
+      - cis-benchmark
+      - plan-dev
+      - no-destroy-dev
+      - policy-plan-dev
+    steps:
+      - name: Download Infracost report artifact
+        if: ${{ needs.cost-estimation.outputs.available == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: infracost-report
+          path: /tmp/infracost
+        continue-on-error: true
+
+      - name: Download Trivy SARIF artifact
+        if: ${{ needs.dep-scan.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: trivy-report
+          path: /tmp/sarif
+        continue-on-error: true
+
+      - name: Download TFsec SARIF artifact
+        if: ${{ needs.security-check.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: tfsec-report
+          path: /tmp/sarif
+        continue-on-error: true
+
+      - name: Download Checkov SARIF artifact
+        if: ${{ needs.security-check.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: checkov-report
+          path: /tmp/sarif
+        continue-on-error: true
+
+      - name: Install jq
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y jq
+
+      - name: Dynamic summary and evidence
+        if: always()
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          REPO_NAME: ${{ github.repository }}
+          BRANCH_NAME: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+          TRIGGER_NAME: ${{ github.event_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import os
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+
+          def icon(result: str) -> str:
+              return {
+                  "success": "🟢 success",
+                  "failure": "🔴 failure",
+                  "cancelled": "⚫ cancelled",
+                  "skipped": "🟡 skipped",
+              }.get(result, f"⚪ {result}")
+
+          print("## 📊 Terraform CI/CD Pipeline Summary")
+          print("")
+          print(f"**Repository:** {os.environ['REPO_NAME']}")
+          print(f"**Branch:** {os.environ['BRANCH_NAME']}")
+          print(f"**Run ID:** {os.environ['RUN_ID']}")
+          print(f"**Trigger:** {os.environ['TRIGGER_NAME']}")
+          print("")
+
+          print("### Execution Status")
+          print("")
+          print("| Job | Status |")
+          print("|-----|--------|")
+          for job, meta in needs.items():
+              print(f"| {job} | {icon(meta.get('result', 'unknown'))} |")
+          print("")
+
+          print("### Executive View")
+          print("")
+          print("| Area | Status | Comment |")
+          print("|------|--------|---------|")
+
+          security_gate = needs.get("security-gate", {})
+          security_result = security_gate.get("result", "skipped")
+          security_outputs = security_gate.get("outputs", {})
+          total_errors = security_outputs.get("total_errors", "N/A")
+          total_warnings = security_outputs.get("total_warnings", "N/A")
+          total_findings = security_outputs.get("total_findings", "N/A")
+          security_comment = f"errors={total_errors}, warnings={total_warnings}, findings={total_findings}"
+
+          print(f"| Validation | {icon(needs.get('code-validation', {}).get('result', 'skipped'))} | fmt / validate / tflint |")
+          print(f"| Policy | {icon(needs.get('policy-plan-dev', {}).get('result', 'skipped'))} | Conftest on plan JSON |")
+          print(f"| Drift | {icon(needs.get('refresh-only-check', {}).get('result', 'skipped'))} | refresh-only preview drift check |")
+          print(f"| Security | {icon(security_result)} | {security_comment} |")
+          print(f"| Cost | {icon(needs.get('cost-estimation', {}).get('result', 'skipped'))} | monthly={needs.get('cost-estimation', {}).get('outputs', {}).get('total_monthly', 'N/A')} |")
+          print(f"| Deployment readiness | {icon(needs.get('apply-dev', {}).get('result', 'skipped'))} | dev deployment stage |")
+          PY
+
+          {
+            echo ""
+            echo "### 💰 Cost Estimation (Infracost)"
+            echo ""
+
+            if [ -f "/tmp/infracost/infracost-prod.json" ] || [ -f "/tmp/infracost/infracost-dr.json" ]; then
+              prod_monthly="0"
+              prod_hourly="0"
+              dr_monthly="0"
+              dr_hourly="0"
+
+              if [ -f "/tmp/infracost/infracost-prod.json" ]; then
+                prod_monthly=$(jq -r '.totalMonthlyCost // "0"' /tmp/infracost/infracost-prod.json)
+                prod_hourly=$(jq -r '.totalHourlyCost // "0"' /tmp/infracost/infracost-prod.json)
+              fi
+
+              if [ -f "/tmp/infracost/infracost-dr.json" ]; then
+                dr_monthly=$(jq -r '.totalMonthlyCost // "0"' /tmp/infracost/infracost-dr.json)
+                dr_hourly=$(jq -r '.totalHourlyCost // "0"' /tmp/infracost/infracost-dr.json)
+              fi
+
+              total_monthly=$(awk "BEGIN {print ${prod_monthly} + ${dr_monthly}}")
+              total_hourly=$(awk "BEGIN {print ${prod_hourly} + ${dr_hourly}}")
+
+              echo "**Total Monthly Cost:** \$${total_monthly}"
+              echo ""
+              echo "**Total Hourly Cost:** \$${total_hourly}"
+              echo ""
+              echo "#### Project Summary"
+              echo ""
+              echo "| Project | Monthly Cost | Hourly Cost |"
+              echo "|---------|--------------|-------------|"
+              echo "| prod | \$${prod_monthly} | \$${prod_hourly} |"
+              echo "| dr | \$${dr_monthly} | \$${dr_hourly} |"
+              echo "| total | \$${total_monthly} | \$${total_hourly} |"
+              echo ""
+
+              if [ -f "/tmp/infracost/infracost-prod-table.txt" ]; then
+                echo "<details>"
+                echo "<summary><strong>Full Infracost Output - PROD</strong></summary>"
+                echo ""
+                echo "<pre>"
+                cat /tmp/infracost/infracost-prod-table.txt
+                echo "</pre>"
+                echo ""
+                echo "</details>"
+                echo ""
+              fi
+
+              if [ -f "/tmp/infracost/infracost-dr-table.txt" ]; then
+                echo "<details>"
+                echo "<summary><strong>Full Infracost Output - DR</strong></summary>"
+                echo ""
+                echo "<pre>"
+                cat /tmp/infracost/infracost-dr-table.txt
+                echo "</pre>"
+                echo ""
+                echo "</details>"
+                echo ""
+              fi
+            else
+              echo "⚠️ Infracost report not found."
+              echo ""
+              echo "- Check whether \`INFRACOST_API_KEY\` is configured"
+              echo "- Check whether the \`cost-estimation\` job uploaded the artifact"
+              echo ""
+            fi
+
+            echo "## 🛡️ Security Dashboard"
+            echo ""
+
+            mapfile -t SARIF_FILES < <(find /tmp/sarif -type f -name "*.sarif" 2>/dev/null | sort || true)
+
+            if [ "${#SARIF_FILES[@]}" -eq 0 ]; then
+              echo "> No SARIF files found."
+            else
+              TOTAL_ERRORS=0
+              TOTAL_WARNINGS=0
+              TOTAL_NOTES=0
+              TOTAL_FINDINGS=0
+
+              for FILE in "${SARIF_FILES[@]}"; do
+                ERRORS=$(jq '[.runs[].results[]? | select(.level == "error")] | length' "$FILE")
+                WARNINGS=$(jq '[.runs[].results[]? | select(.level == "warning")] | length' "$FILE")
+                NOTES=$(jq '[.runs[].results[]? | select(.level == "note")] | length' "$FILE")
+                TOTAL=$(jq '[.runs[].results[]?] | length' "$FILE")
+
+                TOTAL_ERRORS=$((TOTAL_ERRORS + ERRORS))
+                TOTAL_WARNINGS=$((TOTAL_WARNINGS + WARNINGS))
+                TOTAL_NOTES=$((TOTAL_NOTES + NOTES))
+                TOTAL_FINDINGS=$((TOTAL_FINDINGS + TOTAL))
+              done
+
+              echo "### 📌 Security Snapshot"
+              echo ""
+              echo "| Metric | Value |"
+              echo "|--------|-------|"
+              echo "| 🔴 Errors | ${TOTAL_ERRORS} |"
+              echo "| 🟠 Warnings | ${TOTAL_WARNINGS} |"
+              echo "| 🔵 Notes | ${TOTAL_NOTES} |"
+              echo "| 📦 Total Findings | ${TOTAL_FINDINGS} |"
+              echo ""
+
+              echo "### 🧰 Tool Summary"
+              echo ""
+              echo "| Tool | File | 🔴 Errors | 🟠 Warnings | 🔵 Notes | 📦 Total |"
+              echo "|------|------|-----------|-------------|----------|----------|"
+
+              for FILE in "${SARIF_FILES[@]}"; do
+                TOOL_NAME=$(jq -r '.runs[0].tool.driver.name // "Unknown Tool"' "$FILE")
+                TOTAL=$(jq '[.runs[].results[]?] | length' "$FILE")
+                ERRORS=$(jq '[.runs[].results[]? | select(.level == "error")] | length' "$FILE")
+                WARNINGS=$(jq '[.runs[].results[]? | select(.level == "warning")] | length' "$FILE")
+                NOTES=$(jq '[.runs[].results[]? | select(.level == "note")] | length' "$FILE")
+
+                echo "| ${TOOL_NAME} | \`$(basename "$FILE")\` | ${ERRORS} | ${WARNINGS} | ${NOTES} | ${TOTAL} |"
+              done
+
+              echo ""
+              echo "### 🔥 Top Recurring Findings"
+              echo ""
+              echo "| Count | Tool | Level | Rule | File |"
+              echo "|------:|------|-------|------|------|"
+
+              TMP_RECURRING="$(mktemp)"
+              for FILE in "${SARIF_FILES[@]}"; do
+                TOOL_NAME=$(jq -r '.runs[0].tool.driver.name // "Unknown Tool"' "$FILE")
+
+                jq -r --arg tool "$TOOL_NAME" '
+                  [.runs[].results[]?] |
+                  group_by([
+                    (.level // "unknown"),
+                    (.ruleId // "n/a"),
+                    (.locations[0].physicalLocation.artifactLocation.uri // "n/a")
+                  ]) |
+                  map({
+                    count: length,
+                    level: (.[0].level // "unknown"),
+                    rule: (.[0].ruleId // "n/a"),
+                    file: (.[0].locations[0].physicalLocation.artifactLocation.uri // "n/a"),
+                    tool: $tool
+                  }) |
+                  sort_by(-.count) |
+                  .[] |
+                  [(.count|tostring), .tool, .level, .rule, .file] |
+                  @tsv
+                ' "$FILE" >> "$TMP_RECURRING"
+              done
+
+              while IFS=$'\t' read -r count tool level rule file; do
+                echo "| ${count} | ${tool} | ${level} | \`${rule}\` | \`${file}\` |"
+              done < <(sort -t$'\t' -k1,1nr "$TMP_RECURRING" | sed -n '1,20p')
+
+              rm -f "$TMP_RECURRING"
+
+              echo ""
+              echo "### 🔎 Detailed Findings"
+              echo ""
+
+              for FILE in "${SARIF_FILES[@]}"; do
+                TOOL_NAME=$(jq -r '.runs[0].tool.driver.name // "Unknown Tool"' "$FILE")
+                TOTAL=$(jq '[.runs[].results[]?] | length' "$FILE")
+                ERRORS=$(jq '[.runs[].results[]? | select(.level == "error")] | length' "$FILE")
+                WARNINGS=$(jq '[.runs[].results[]? | select(.level == "warning")] | length' "$FILE")
+                NOTES=$(jq '[.runs[].results[]? | select(.level == "note")] | length' "$FILE")
+
+                echo "<details>"
+                echo "<summary><strong>${TOOL_NAME}</strong> — ${TOTAL} findings (🔴 ${ERRORS} / 🟠 ${WARNINGS} / 🔵 ${NOTES})</summary>"
+                echo ""
+                echo "| Level | Rule | File | Message |"
+                echo "|-------|------|------|---------|"
+
+                jq -r '
+                  [.runs[].results[]?] |
+                  .[] |
+                  [
+                    (.level // "unknown"),
+                    (.ruleId // "n/a"),
+                    (.locations[0].physicalLocation.artifactLocation.uri // "n/a"),
+                    (.message.text // .message.markdown // "n/a"
+                      | gsub("\n"; " ")
+                      | gsub("\r"; " ")
+                      | gsub("\\|"; "/"))
+                  ] |
+                  "| " + .[0] + " | `" + .[1] + "` | `" + .[2] + "` | " + .[3] + " |"
+                ' "$FILE"
+
+                echo ""
+                echo "</details>"
+                echo ""
+              done
+            fi
+
+            echo "---"
+            echo ""
+            echo "_Generated by Terraform CI/CD Pipeline_"
+          } >> "$GITHUB_STEP_SUMMARY"
