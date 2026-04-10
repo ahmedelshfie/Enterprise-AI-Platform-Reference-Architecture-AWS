@@ -61,6 +61,9 @@ env:
   SECURITY_MAX_WARNINGS: ${{ vars.SECURITY_MAX_WARNINGS || '0' }}
   SECURITY_MAX_NOTES: ${{ vars.SECURITY_MAX_NOTES || '999999' }}
 
+  # Enable GitHub Code Scanning integration for security findings
+  ENABLE_GITHUB_CODE_SCANNING_UPLOAD: "true"
+
 jobs:
   validate-secrets:
     name: "⚠️ Validate Required Secrets and Variables"

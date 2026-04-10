@@ -53,6 +53,12 @@ variable "ecr_repository_url" {
   default = null
 }
 
+variable "ecr_image_digest" {
+  description = "Specific image digest for container immutability (e.g., sha256:abc123...). If null, uses :latest tag."
+  type        = string
+  default     = null
+}
+
 variable "permissions_boundary_arn" {
   type    = string
   default = null
@@ -90,4 +96,10 @@ variable "tags" {
 
 variable "primary_region" {
   type = string
+}
+
+variable "eks_use_spot_instances" {
+  description = "Use spot instances for EKS node group to reduce costs. Recommended for non-production workloads."
+  type        = bool
+  default     = false
 }

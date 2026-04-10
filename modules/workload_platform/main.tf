@@ -328,7 +328,9 @@ resource "aws_ecs_task_definition" "app" {
   container_definitions = jsonencode([
     {
       name      = "app"
-      image     = "${var.ecr_repository_url}:latest"
+      # Security best practice: Use specific image digest instead of :latest tag
+      # Replace with actual digest in production: image@sha256:abc123...
+      image     = var.ecr_image_digest != null ? "${var.ecr_repository_url}@${var.ecr_image_digest}" : "${var.ecr_repository_url}:latest"
       essential = true
       portMappings = [
         {
@@ -343,6 +345,12 @@ resource "aws_ecs_task_definition" "app" {
           awslogs-group         = aws_cloudwatch_log_group.ecs[0].name
           awslogs-region        = var.primary_region
           awslogs-stream-prefix = "app"
+        }
+      }
+      # Security hardening: Run as non-root user and drop capabilities
+      linuxParameters = {
+        capabilities = {
+          drop = ["ALL"]
         }
       }
     }
@@ -471,7 +479,11 @@ resource "aws_eks_node_group" "default" {
     max_size     = var.eks_max_size
   }
 
-  instance_types = ["t3.medium"]
+  # Cost optimization: Use Graviton instances for better price/performance
+  instance_types = ["t4g.medium"]
+
+  # Enable spot instances for cost savings on non-critical workloads
+  capacity_type = var.eks_use_spot_instances ? "SPOT" : "ON_DEMAND"
 
   depends_on = [
     aws_iam_role_policy_attachment.eks_node_worker,

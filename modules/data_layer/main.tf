@@ -69,8 +69,8 @@ resource "aws_db_instance" "postgres" {
   manage_master_user_password  = true
   multi_az                     = true
   backup_retention_period      = 7
-  deletion_protection          = false
-  skip_final_snapshot          = true
+  deletion_protection          = var.environment == "prod" ? true : false
+  skip_final_snapshot          = var.environment != "prod"
   publicly_accessible          = false
   db_subnet_group_name         = aws_db_subnet_group.this.name
   vpc_security_group_ids       = [aws_security_group.rds.id]
@@ -115,6 +115,44 @@ resource "aws_s3_bucket_versioning" "data" {
 
   versioning_configuration {
     status = "Enabled"
+  }
+}
+
+# Cost optimization: Lifecycle policies for storage class transitions
+resource "aws_s3_bucket_lifecycle_configuration" "data" {
+  bucket = aws_s3_bucket.data.id
+
+  rule {
+    id     = "transition-to-ia"
+    status = "Enabled"
+
+    transition {
+      days          = 30
+      storage_class = "STANDARD_IA"
+    }
+
+    transition {
+      days          = 90
+      storage_class = "GLACIER"
+    }
+
+    noncurrent_version_transition {
+      noncurrent_days = 30
+      storage_class   = "STANDARD_IA"
+    }
+
+    noncurrent_version_transition {
+      noncurrent_days = 90
+      storage_class   = "GLACIER"
+    }
+
+    expiration {
+      days = 365
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 365
+    }
   }
 }
 

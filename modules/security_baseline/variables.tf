@@ -16,3 +16,9 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+variable "enable_nist_compliance" {
+  description = "Enable NIST Cybersecurity Framework compliance checks in Security Hub"
+  type        = bool
+  default     = false
+}

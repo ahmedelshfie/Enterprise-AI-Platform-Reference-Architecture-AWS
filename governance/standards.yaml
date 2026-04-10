@@ -19,7 +19,7 @@ allowed_accounts: []
 identifier_regex: '^[a-z0-9_-]+$'
 
 # If true, the source checker will fail when a resource/module has no obvious
-# tags/default_tags/common_tags block. Keep false at first to avoid noisy fails.
+# tags/default_tags/common_tags block. Set to true after remediation to enforce tag compliance.
 enforce_tag_presence: false
 
 # If tags are injected through locals/variables, keep the hints below so the
