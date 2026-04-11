@@ -417,6 +417,22 @@ resource "aws_iam_policy" "permissions_boundary" {
           "account:*"
         ]
         Resource = "*"
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+      },
+      {
+        Sid    = "EnforceSSLEverywhere"
+        Effect = "Deny"
+        Action = "*"
+        Resource = "*"
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
       }
     ]
   })

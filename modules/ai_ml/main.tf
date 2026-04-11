@@ -73,9 +73,10 @@ resource "aws_iam_role_policy" "bedrock_invoke" {
         Action = [
           "bedrock:InvokeModel",
           "bedrock:InvokeModelWithResponseStream",
-          "bedrock:ListFoundationModels"
+          "bedrock:ListFoundationModels",
+          "bedrock:GetFoundationModel"
         ]
-        Resource = "*"
+        Resource = "arn:aws:bedrock:*::foundation-model/*"
       },
       {
         Effect = "Allow"
@@ -98,11 +99,20 @@ resource "aws_security_group" "sagemaker" {
   description = "SageMaker domain access"
   vpc_id      = var.vpc_id
 
+  ingress {
+    from_port       = 443
+    to_port         = 443
+    protocol        = "tcp"
+    security_groups = var.allowed_security_group_ids
+    description     = "HTTPS from allowed security groups"
+  }
+
   egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
+    description = "HTTPS to AWS services"
   }
 
   tags = local.tags

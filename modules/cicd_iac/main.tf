@@ -45,13 +45,58 @@ resource "aws_iam_role_policy" "codebuild" {
       {
         Effect = "Allow"
         Action = [
-          "logs:*",
-          "s3:*",
-          "codebuild:*",
-          "sts:*",
-          "iam:PassRole"
+          "logs:CreateLogGroup",
+          "logs:CreateLogStream",
+          "logs:PutLogEvents",
+          "logs:DescribeLogGroups",
+          "logs:DescribeLogStreams"
         ]
         Resource = "*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:GetObject",
+          "s3:PutObject",
+          "s3:GetBucketVersioning",
+          "s3:ListBucket"
+        ]
+        Resource = [
+          aws_s3_bucket.artifacts.arn,
+          "${aws_s3_bucket.artifacts.arn}/*"
+        ]
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "codebuild:BatchGetBuilds",
+          "codebuild:StartBuild",
+          "codebuild:RetryBuild"
+        ]
+        Resource = [
+          aws_codebuild_project.plan.arn,
+          aws_codebuild_project.apply.arn
+        ]
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "sts:GetCallerIdentity",
+          "sts:AssumeRole"
+        ]
+        Resource = "*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "iam:PassRole"
+        ]
+        Resource = aws_iam_role.pipeline.arn
+        Condition = {
+          StringEquals = {
+            "iam:PassedToService" = "codepipeline.amazonaws.com"
+          }
+        }
       }
     ]
   })
@@ -173,12 +218,33 @@ resource "aws_iam_role_policy" "pipeline" {
       {
         Effect = "Allow"
         Action = [
-          "s3:*",
+          "s3:GetObject",
+          "s3:PutObject",
+          "s3:GetBucketVersioning",
+          "s3:ListBucket"
+        ]
+        Resource = [
+          aws_s3_bucket.artifacts.arn,
+          "${aws_s3_bucket.artifacts.arn}/*"
+        ]
+      },
+      {
+        Effect = "Allow"
+        Action = [
           "codebuild:BatchGetBuilds",
-          "codebuild:StartBuild",
+          "codebuild:StartBuild"
+        ]
+        Resource = [
+          aws_codebuild_project.plan.arn,
+          aws_codebuild_project.apply.arn
+        ]
+      },
+      {
+        Effect = "Allow"
+        Action = [
           "codestar-connections:UseConnection"
         ]
-        Resource = "*"
+        Resource = var.github_connection_arn
       }
     ]
   })
