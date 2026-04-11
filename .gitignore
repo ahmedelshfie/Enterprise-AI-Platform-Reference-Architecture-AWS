@@ -1,347 +1,91 @@
-# =============================================================================
-# Terraform - Complete .gitignore File
-# =============================================================================
-
-# -----------------------------------------------------------------------------
-# Terraform State Files (NEVER commit these - contain sensitive data)
-# -----------------------------------------------------------------------------
+# Terraform specific ignores
+.terraform/
 *.tfstate
 *.tfstate.*
-*.tfstate.lock.info
-*.tfstate.backup
-terraform.tfstate.d/
-
-# -----------------------------------------------------------------------------
-# Terraform Directory & Files
-# -----------------------------------------------------------------------------
-.terraform/
-.terraform.d/
-**/.terraform/*
-**/.terraform.d/*
-*.tfplan
-*.tfplan.*
-*.bin
-*.sarif
-drift-plan.txt
-
-# -----------------------------------------------------------------------------
-# Terraform Variables (May contain secrets)
-# -----------------------------------------------------------------------------
 *.tfvars
-*.tfvars.json
-!terraform.tfvars.example
-!envs/prod/terraform.tfvars
-!envs/dr/terraform.tfvars
 *.auto.tfvars
-*.auto.tfvars.json
+.terragrunt-cache/
 
-# -----------------------------------------------------------------------------
-# Sensitive Files & Credentials
-# -----------------------------------------------------------------------------
-# AWS credentials
-.aws/
-credentials
-*.pem
-*.key
-*.crt
-*.p12
-*.pfx
-
-# SSH keys
-*.ppk
-id_rsa
-id_rsa.pub
-id_ed25519
-id_ed25519.pub
-
-# Kubernetes configs
-kubeconfig
-*.kubeconfig
-.kube/
-
-# Docker credentials
-.docker/config.json
-
-# -----------------------------------------------------------------------------
-# IDE & Editor Files
-# -----------------------------------------------------------------------------
-# VS Code
-.vscode/
-*.code-workspace
-
-# IntelliJ IDEA
-.idea/
-*.iml
-*.ipr
-*.iws
-
-# Eclipse
-.project
-.classpath
-.settings/
-*.launch
-
-# Vim
+# General ignores for infrastructure projects
+*.log
+*.tmp
 *.swp
-*.swo
-*~
-.netrwhist
-
-# Emacs
-*~
-\#*\#
-.*.elc
-
-# Sublime Text
-*.sublime-project
-*.sublime-workspace
-
-# Atom
-.atom/
-
-# -----------------------------------------------------------------------------
-# OS Files
-# -----------------------------------------------------------------------------
-# Windows
-Thumbs.db
-ehthumbs.db
-Desktop.ini
-$RECYCLE.BIN/
-*.cab
-*.msi
-*.msix
-*.msm
-*.msp
-*.lnk
-
-# macOS
 .DS_Store
-.AppleDouble
-.LSOverride
-._*
-.DocumentRevisions-V100/
-.fseventsd/
-.Spotlight-V100/
-.TemporaryItems/
-.Trashes/
-.VolumeIcon.icns
-.com.apple.timemachine.donotpresent
-.AppleDB/
-.AppleDesktop/
-Network Trash Folder/
-Temporary Items/
-.apdisk
+Thumbs.db
 
-# Linux
-*~
-.fuse_hidden*
-.Trash-*
-.nfs*
+# Environment variables
+.env
+.env.local
+*.env.*
 
-# -----------------------------------------------------------------------------
-# Build & Compilation
-# -----------------------------------------------------------------------------
-# Compiled files
-*.o
-*.obj
-*.exe
-*.dll
-*.so
-*.dylib
-*.class
+# IDE/Editor
+.vscode/
+.idea/
+*.swo
+*.swpx
+
+# Build/distribution directories
+dist/
+build/
+target/
+coverage/
+htmlcov/
+*.out
+
+# Python (if applicable)
+__pycache__/
 *.pyc
 *.pyo
-__pycache__/
+*.pyd
+.Python
+*.so
+.venv/
+venv/
+pip-log.txt
+pip-delete-this-directory.txt
+.tox/
+.coverage
+.mypy_cache/
+.pytest_cache/
+.hypothesis/
 
-# Build directories
-build/
-dist/
-bin/
-out/
-target/
-
-# -----------------------------------------------------------------------------
-# Logs & Debugging
-# -----------------------------------------------------------------------------
-*.log
-logs/
+# Node.js (if applicable)
+node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
-lerna-debug.log*
+.npm
+.nyc_output
 
-# -----------------------------------------------------------------------------
-# Dependencies & Packages
-# -----------------------------------------------------------------------------
-# Node.js
-node_modules/
-npm-shrinkwrap.json
-package-lock.json
-
-# Python
-venv/
-env/
-.venv/
-.env
-*.egg-info/
-.eggs/
-
-# Ruby
-.bundle/
-vendor/bundle/
-Gemfile.lock
-
-# Java
-.gradle/
-build/
-
-# Go
-vendor/
-go.sum
-
-# Rust
-target/
-Cargo.lock
-
-# -----------------------------------------------------------------------------
-# AWS Specific
-# -----------------------------------------------------------------------------
-# AWS CLI
-.aws/config
-.aws/credentials
-
-# SAM
-.aws-sam/
-
-# CloudFormation
-*.template.json
-
-# -----------------------------------------------------------------------------
-# CI/CD
-# -----------------------------------------------------------------------------
-# GitHub Actions
-.github/workflows/*.yml.backup
-
-# Jenkins
-jenkins/
-*.jenkinsfile
-
-# GitLab CI
-.gitlab-ci.yml.local
-
-# Travis CI
-.travis.yml.local
-
-# -----------------------------------------------------------------------------
-# Docker
-# -----------------------------------------------------------------------------
-docker-compose.override.yml
-.docker/
-
-# -----------------------------------------------------------------------------
-# Kubernetes
-# -----------------------------------------------------------------------------
-*.kubeconfig
-kubectl-config-*
-
-# -----------------------------------------------------------------------------
-# Secrets & Encryption
-# -----------------------------------------------------------------------------
-# SOPS
-*.sops.yml
-*.sops.yaml
-
-# Vault
-.vault-token
-vault-token
-
-# Age
-age-key.txt
-*.age
-
-# GPG
-*.gpg
-*.asc
-gnupg/
-
-# -----------------------------------------------------------------------------
-# Backup & Temporary Files
-# -----------------------------------------------------------------------------
-*.bak
-*.backup
-*.old
-*.orig
-*.save
-*.tmp
-*.temp
-*.cache
-
-# -----------------------------------------------------------------------------
-# Documentation (Optional - exclude if generated)
-# -----------------------------------------------------------------------------
-# docs/_build/
-# site/
-# public/
-
-# -----------------------------------------------------------------------------
-# Testing
-# -----------------------------------------------------------------------------
-coverage/
-.coverage
-htmlcov/
-.pytest_cache/
-.tox/
-.nox/
-
-# -----------------------------------------------------------------------------
-# Misc
-# -----------------------------------------------------------------------------
-# Terraform documentation generated files
-.terraform-docs.yml
-terraform-docs.yml
-
-# Pre-commit
-.pre-commit-config.yaml
-.pre-commit-hooks.yaml
-
-# TFLint
-.terraform-lint
-.terralint
-
-# Terrascan
-terrascan.toml
-
-# Checkov
-.checkov.cache
-
-# -----------------------------------------------------------------------------
-# Project Specific (Add your own)
-# -----------------------------------------------------------------------------
-# Lambda deployment packages
+# Compiled Binary Files
+*.class
+*.o
+*.a
+*.obj
+*.so
+*.dll
+*.exe
+*.jar
+*.war
 *.zip
-!modules/cicd/buildspec.yml
-
-# Local overrides
-local.tf
-override.tf
-*.override.tf
-
-# -----------------------------------------------------------------------------
-# What TO Commit (Comments for reference)
-# -----------------------------------------------------------------------------
-# ✅ DO COMMIT:
-# - *.tf (Terraform configuration files)
-# - terraform.tfvars.example (Example variables without secrets)
-# - README.md
-# - LICENSE
-# - .gitignore
-# - modules/**/*.tf (Module configurations)
-# - scripts/*.sh (Deployment scripts without secrets)
-# - docs/ (Documentation)
-
-# ❌ DON'T COMMIT:
-# - *.tfstate (State files with sensitive data)
-# - *.tfvars (Variable files with secrets)
-# - .terraform/ (Provider plugins)
-# - credentials/* (Any credentials)
-# -----------------------------------------------------------------------------
+*.gz
+*.tar
+*.tgz
+*.bz2
+*.xz
+*.7z
+*.rar
+*.zst
+*.lz4
+*.lzh
+*.cab
+*.arj
+*.rpm
+*.deb
+*.Z
+*.lz
+*.lzo
+*.tar.gz
+*.tar.bz2
+*.tar.xz
+*.tar.zst

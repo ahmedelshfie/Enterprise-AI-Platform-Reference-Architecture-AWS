@@ -40,3 +40,9 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+variable "environment" {
+  description = "Environment name (e.g., prod, dev, staging). Used for conditional resource configuration."
+  type        = string
+  default     = "dev"
+}

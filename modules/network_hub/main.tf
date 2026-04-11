@@ -161,9 +161,9 @@ resource "aws_networkfirewall_firewall" "this" {
   name                              = "${var.name}-firewall"
   firewall_policy_arn               = aws_networkfirewall_firewall_policy.this.arn
   vpc_id                            = aws_vpc.this.id
-  delete_protection                 = false
-  subnet_change_protection          = false
-  firewall_policy_change_protection = false
+  delete_protection                 = var.environment == "prod" ? true : false
+  subnet_change_protection          = var.environment == "prod" ? true : false
+  firewall_policy_change_protection = var.environment == "prod" ? true : false
 
   dynamic "subnet_mapping" {
     for_each = aws_subnet.public

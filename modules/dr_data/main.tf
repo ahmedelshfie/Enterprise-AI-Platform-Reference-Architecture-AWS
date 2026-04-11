@@ -83,10 +83,11 @@ resource "aws_db_instance" "replica" {
   db_subnet_group_name       = aws_db_subnet_group.this[0].name
   vpc_security_group_ids     = [aws_security_group.rds[0].id]
   publicly_accessible        = false
-  skip_final_snapshot        = true
+  skip_final_snapshot        = var.environment == "prod" ? false : true
   storage_encrypted          = true
   kms_key_id                 = var.kms_key_arn
   auto_minor_version_upgrade = true
+  deletion_protection        = var.environment == "prod" ? true : false
 
   tags = local.tags
 }

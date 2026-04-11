@@ -79,7 +79,7 @@ resource "aws_s3_bucket_replication_configuration" "this" {
 
     destination {
       bucket        = var.destination_bucket_arn
-      storage_class = "STANDARD"
+      storage_class = var.destination_storage_class
     }
   }
 

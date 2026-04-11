@@ -125,10 +125,122 @@ resource "aws_config_configuration_recorder_status" "this" {
 
 resource "aws_guardduty_detector" "this" {
   enable = true
+  
+  # Enable additional features for enhanced threat detection
+  datasources {
+    s3_logs {
+      enable = true
+    }
+    kubernetes {
+      audit_logs {
+        enable = true
+      }
+    }
+  }
+  
+  tags = local.tags
+}
+
+# Export GuardDuty findings to S3 for compliance and long-term retention
+resource "aws_s3_bucket" "guardduty_findings" {
+  bucket = "${var.name}-guardduty-findings-${data.aws_caller_identity.current.account_id}"
   tags   = local.tags
 }
 
+resource "aws_s3_bucket_public_access_block" "guardduty_findings" {
+  bucket                  = aws_s3_bucket.guardduty_findings.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_versioning" "guardduty_findings" {
+  bucket = aws_s3_bucket.guardduty_findings.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "guardduty_findings" {
+  bucket = aws_s3_bucket.guardduty_findings.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_guardduty_detector_feature" "s3_protection" {
+  detector_id = aws_guardduty_detector.this.id
+  name        = "S3_DATA_EVENTS"
+  status      = "ENABLED"
+}
+
+resource "aws_guardduty_publishing_destination" "s3" {
+  detector_id     = aws_guardduty_detector.this.id
+  destination_arn = aws_s3_bucket.guardduty_findings.arn
+  destination_type = "S3"
+  
+  depends_on = [aws_s3_bucket_policy.guardduty_findings]
+}
+
+data "aws_iam_policy_document" "guardduty_bucket" {
+  statement {
+    sid    = "GuardDutyBucketPermissionsCheck"
+    effect = "Allow"
+
+    principals {
+      type        = "Service"
+      identifiers = ["guardduty.amazonaws.com"]
+    }
+
+    actions   = ["s3:GetBucketAcl", "s3:ListBucket"]
+    resources = [aws_s3_bucket.guardduty_findings.arn]
+  }
+
+  statement {
+    sid    = "GuardDutyBucketDelivery"
+    effect = "Allow"
+
+    principals {
+      type        = "Service"
+      identifiers = ["guardduty.amazonaws.com"]
+    }
+
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.guardduty_findings.arn}/*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "s3:x-amz-acl"
+      values   = ["bucket-owner-full-control"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "guardduty_findings" {
+  bucket = aws_s3_bucket.guardduty_findings.id
+  policy = data.aws_iam_policy_document.guardduty_bucket.json
+}
+
 resource "aws_securityhub_account" "this" {}
+
+# Enable CIS AWS Foundations benchmark for compliance
+resource "aws_securityhub_standards_subscription" "cis" {
+  standards_arn = "arn:aws:securityhub:${data.aws_region.current.name}::standards/aws-foundational-security-best-practices/v/1.0.0"
+  
+  depends_on = [aws_securityhub_account.this]
+}
+
+resource "aws_securityhub_standards_subscription" "nist" {
+  count       = var.enable_nist_compliance ? 1 : 0
+  standards_arn = "arn:aws:securityhub:${data.aws_region.current.name}::standards/nist-cybersecurity-framework/v/1.0.0"
+  
+  depends_on = [aws_securityhub_account.this]
+}
 
 resource "aws_detective_graph" "this" {
   tags = local.tags
@@ -305,6 +417,22 @@ resource "aws_iam_policy" "permissions_boundary" {
           "account:*"
         ]
         Resource = "*"
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+      },
+      {
+        Sid    = "EnforceSSLEverywhere"
+        Effect = "Deny"
+        Action = "*"
+        Resource = "*"
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
       }
     ]
   })

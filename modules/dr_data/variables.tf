@@ -42,3 +42,9 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+variable "environment" {
+  description = "Environment name (e.g., prod, dev, staging). Controls backup and protection settings for production."
+  type        = string
+  default     = "dev"
+}
